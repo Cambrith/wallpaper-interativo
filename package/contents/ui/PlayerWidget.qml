@@ -45,7 +45,13 @@ Movable {
 
     // volume: rolagem do mouse sobre o player; mostra um indicador por um instante
     property bool volumeOsd: false
-    Timer { id: osdTimer; interval: 1200; onTriggered: pw.volumeOsd = false }
+    // some sozinho depois de um tempo parado (não some enquanto o mouse está no painel ou arrastando)
+    Timer { id: osdTimer; interval: 2200; onTriggered: if (!volPanel.busy) pw.volumeOsd = false; else restart() }
+    function openVolume() {
+        volumeOsd = !volumeOsd;
+        if (volumeOsd)
+            osdTimer.restart();
+    }
     function changeVolume(delta) {
         const v = Math.max(0, Math.min(100, Math.round(cfg.MusicVolume + delta)));
         host.wallpaper.setConfig("MusicVolume", v);
@@ -355,7 +361,7 @@ Movable {
                 Layout.fillWidth: true
                 Layout.preferredHeight: pw.compact ? 28 : (pw.cfg.ShowVisualizer ? 72 : 22)
                 visible: !pw.empty
-                readonly property int lineZone: pw.compact ? 0 : 12     // faixa de baixo com a linha do tempo
+                readonly property int lineZone: pw.compact ? 0 : 20     // faixa de baixo com a linha do tempo (respiro entre barras e linha)
                 readonly property real shownFrac: scrub.dragging ? scrub.frac : pw.liveFrac
 
                 WebEngineView {
@@ -364,7 +370,7 @@ Movable {
                     anchors.bottomMargin: stage.lineZone
                     // parado, a página guarda o último quadro (não custa nada); sem faixa, some
                     visible: pw.hasTrack
-                    opacity: (pw.showLyrics && pw.lyricLine !== "") || pw.volumeOsd ? 0.28 : 1
+                    opacity: pw.volumeOsd ? 0 : (pw.showLyrics && pw.lyricLine !== "" ? 0.28 : 1)
                     Behavior on opacity { NumberAnimation { duration: 300 } }
                     enabled: false // não pega mouse nem foco
                     backgroundColor: "transparent"
@@ -431,45 +437,102 @@ Movable {
                         NumberAnimation { target: lyricText; property: "opacity"; to: 1; duration: 220 }
                     }
                 }
-                // volume ao rolar o mouse
+                // painel de volume: abre pelo botão de volume ou ao rolar o mouse; clique ou arraste para ajustar
                 Item {
+                    id: volPanel
                     anchors.fill: parent
+                    anchors.bottomMargin: stage.lineZone
+                    z: 15
                     opacity: pw.volumeOsd ? 1 : 0
                     visible: opacity > 0
-                    Behavior on opacity { NumberAnimation { duration: 160 } }
-                    Row {
-                        anchors.centerIn: parent
-                        spacing: 10
-                        Kirigami.Icon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 16
-                            height: 16
-                            source: pw.volumeIcon
-                            color: pw.t.ink
-                            isMask: true
-                        }
+                    Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                    readonly property bool busy: panelHover.hovered || volDrag.pressed
+                    HoverHandler { id: panelHover }
+
+                    RowLayout {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 12
+                        // alto-falante: clique silencia / volta o som
                         Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 180
-                            height: 6
-                            radius: 3
-                            color: Qt.rgba(1, 1, 1, 0.14)
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            radius: 15
+                            color: muteArea.containsMouse ? Qt.rgba(1, 1, 1, 0.10) : "transparent"
+                            Kirigami.Icon {
+                                anchors.centerIn: parent
+                                width: 16
+                                height: 16
+                                source: pw.volumeIcon
+                                color: pw.cfg.MusicVolume === 0 ? pw.accent : pw.t.ink
+                                isMask: true
+                            }
+                            MouseArea {
+                                id: muteArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: { pw.toggleMute(); osdTimer.restart(); }
+                            }
+                        }
+                        // trilho: clique em qualquer ponto ou arraste
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 22
                             Rectangle {
-                                width: parent.width * pw.cfg.MusicVolume / 100
-                                height: parent.height
-                                radius: parent.radius
-                                color: pw.accent
-                                Behavior on width { NumberAnimation { duration: 90 } }
+                                id: volTrack
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width
+                                height: volDrag.pressed || volDrag.containsMouse ? 8 : 6
+                                radius: height / 2
+                                color: Qt.rgba(1, 1, 1, 0.14)
+                                Behavior on height { NumberAnimation { duration: 120 } }
+                                Rectangle {
+                                    width: Math.max(parent.height, parent.width * pw.cfg.MusicVolume / 100)
+                                    height: parent.height
+                                    radius: parent.radius
+                                    color: pw.accent
+                                    visible: pw.cfg.MusicVolume > 0
+                                }
+                            }
+                            Rectangle {
+                                x: volTrack.width * pw.cfg.MusicVolume / 100 - width / 2
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 16
+                                height: 16
+                                radius: 8
+                                color: pw.t.ink
+                                border.width: 3
+                                border.color: pw.accent
+                                scale: volDrag.pressed ? 1.15 : 1
+                                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+                            }
+                            MouseArea {
+                                id: volDrag
+                                anchors.fill: parent
+                                anchors.margins: -6
+                                hoverEnabled: true
+                                preventStealing: true
+                                cursorShape: Qt.PointingHandCursor
+                                function setAt(x) {
+                                    const v = Math.round(Math.max(0, Math.min(1, (x - 6) / volTrack.width)) * 100);
+                                    if (v !== pw.cfg.MusicVolume)
+                                        pw.host.wallpaper.setConfig("MusicVolume", v);
+                                }
+                                onPressed: mouse => setAt(mouse.x)
+                                onPositionChanged: mouse => { if (pressed) setAt(mouse.x); }
+                                onReleased: osdTimer.restart()
                             }
                         }
                         Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 34
+                            Layout.preferredWidth: 38
+                            horizontalAlignment: Text.AlignRight
                             text: pw.cfg.MusicVolume + "%"
                             color: pw.t.ink
                             font.family: pw.t.font
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
                             font.features: { "tnum": 1 }
                         }
                     }
@@ -482,7 +545,7 @@ Movable {
                     anchors.bottomMargin: stage.lineZone
                     width: parent.width
                     spacing: 3
-                    visible: !pw.hasTrack && pw.cfg.ShowVisualizer
+                    visible: !pw.hasTrack && pw.cfg.ShowVisualizer && !pw.volumeOsd
                     readonly property int bars: Math.max(16, Math.floor((width + 3) / 10))
                     Repeater {
                         model: rest.bars
@@ -507,6 +570,7 @@ Movable {
                     Rectangle {
                         id: lineTrack
                         anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: 4
                         width: parent.width
                         height: timeline.hot ? 5 : 3
                         radius: height / 2
@@ -522,7 +586,7 @@ Movable {
                     // bolinha do ponto atual: cresce ao passar o mouse e mais ainda ao arrastar
                     Rectangle {
                         x: parent.width * stage.shownFrac - width / 2
-                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenter: lineTrack.verticalCenter
                         width: 14
                         height: 14
                         radius: 7
@@ -591,7 +655,7 @@ Movable {
                     anchors.fill: parent
                     anchors.bottomMargin: -4
                     z: 10
-                    enabled: pw.hasTrack && !pw.compact && !pw.host.editMode
+                    enabled: pw.hasTrack && !pw.compact && !pw.host.editMode && !pw.volumeOsd
                     hoverEnabled: true
                     preventStealing: true
                     cursorShape: dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
@@ -760,8 +824,8 @@ Movable {
                     size: 32
                     active: pw.cfg.MusicVolume === 0
                     tooltip: pw.cfg.MusicVolume === 0 ? "Sem som" : `Volume ${pw.cfg.MusicVolume}%`
-                    hint: pw.cfg.MusicVolume === 0 ? "Clique para voltar o som" : "Clique para silenciar · role o mouse para ajustar"
-                    onClicked: pw.toggleMute()
+                    hint: "Clique para ajustar · ou role o mouse sobre o player"
+                    onClicked: pw.openVolume()
                 }
             }
         }

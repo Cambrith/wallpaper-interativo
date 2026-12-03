@@ -68,6 +68,18 @@ Window {
             const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
             shot("1-normal", () => {
                 if (win.volTip) win.volTip.armed = false;
+                const pl = layer.children.find(c => c.keyX === "PlayerX");
+                pl.openVolume();
+                volShot.start();
+            });
+        }
+    }
+    Timer {
+        id: volShot; interval: 500
+        onTriggered: {
+            const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
+            shot("1b-volume", () => {
+                layer.children.find(c => c.keyX === "PlayerX").volumeOsd = false;
                 corner.open = true;
                 Qt.callLater(() => tmr.start());
             });
