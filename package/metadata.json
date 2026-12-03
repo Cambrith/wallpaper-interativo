@@ -1,0 +1,17 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "cambrith"
+            }
+        ],
+        "Description": "Vídeo em loop com camada HTML por cima: relógio, player de música da pasta local e efeitos leves.",
+        "Icon": "preferences-desktop-wallpaper",
+        "Id": "cambrith.wallpaper.interativo",
+        "License": "GPL-2.0-or-later",
+        "Name": "Papel de parede interativo",
+        "Version": "0.1.0"
+    },
+    "KPackageStructure": "Plasma/Wallpaper",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

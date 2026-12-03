@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.npy
+# saídas das auditorias de vídeo (podem ser refeitas com video/auditar.py)
+video/auditoria*/
+# arquivos temporários
+*.tmp
+.tmp-organizar*

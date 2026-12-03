@@ -1,0 +1,104 @@
+// Prévia fora da tela: desenha os widgets sobre um quadro do vídeo e salva PNGs.
+// Uso: QT_QPA_PLATFORM=offscreen qml tools/preview.qml -- <pasta de saída>
+// (a configuração é um objeto simples com os padrões de main.xml; não reage a mudanças)
+import QtQuick
+import QtQuick.Window
+import "../package/contents/ui" as UI
+
+Window {
+    id: win
+    width: 1920
+    height: 1080
+    visible: true
+    color: "black"
+
+    Image { anchors.fill: parent; source: "quadro.jpg"; fillMode: Image.PreserveAspectCrop }
+    Image { anchors.fill: parent; source: "../package/contents/images/vinheta.png"; opacity: 0.6 }
+    Rectangle { anchors.fill: parent; color: Qt.rgba(0.12, 0.20, 0.47, 0.16) }
+    // painéis do Plasma (só para referência visual)
+    Rectangle { width: parent.width; height: 38; color: "#0f2236" }
+
+    QtObject {
+        id: fakeWallpaper
+        property bool desktopVisible: true
+        property bool userPausedVideo: false
+        property var configuration: ({"VideoUrl": "file:///home/cambrith/Vídeos/wallpaper_final_1080p_respirando_v2.mp4", "PlaybackRate": 1.0, "Brightness": 0.0, "Saturation": 0.0, "Blur": 0.0, "PauseWhenMaximized": true, "Vignette": true, "VignetteStrength": 0.6, "TimeTint": true, "TintStrength": 1.0, "Rain": false, "RainAmount": 60, "Grain": false, "GrainStrength": 0.06, "ShowClock": true, "ClockPos": "livre", "ClockX": 0.56, "ClockY": 0.1, "ClockSize": 96, "ClockWeight": 200, "ClockSeconds": false, "ClockShowDate": true, "ClockOpacity": 0.92, "Clock12h": false, "ClockGreeting": true, "ClockDateFormat": "completa", "ClockDateCase": "inicial", "ClockColor": "branco", "ClockShadow": true, "ShowPlayer": true, "PlayerStyle": "completo", "PlayerX": 0.03, "PlayerY": 0.7, "PlayerHideWhenIdle": false, "ShowVisualizer": true, "MusicFolder": "file://" + Qt.application.arguments[Qt.application.arguments.length - 1] + "/../musicas", "MusicPlaylist": "", "MusicVolume": 60, "Shuffle": true, "RepeatCount": 3, "AutoplayMusic": false, "AccentColor": "#7fc4ff"})
+        function setConfig(k, v) { configuration[k] = v; }
+    }
+
+    UI.DesktopLayer {
+        id: layer
+        wallpaper: fakeWallpaper
+        function fakePlaying() {
+            music.name = "Slipknot - Duality";
+            music.url = "file:///home/cambrith/M%C3%BAsicas/Slipknot%20-%20Duality.flac";
+            music.index = 0;
+            music.playing = true;
+            music.pos = 83;
+            music.dur = 201;
+        }
+    }
+
+    property string out: Qt.application.arguments[Qt.application.arguments.length - 1]
+    property int step: 0
+    function shot(name, next) {
+        win.contentItem.grabToImage(r => { r.saveToFile(out + "/" + name + ".png"); next(); });
+    }
+    Timer {
+        interval: 1500; running: true
+        onTriggered: {
+            shot("0-ocioso", () => {
+                layer.fakePlaying();
+                first.start();   // espera a capa e as tags serem lidas
+            });
+        }
+    }
+    Timer {
+        id: first; interval: 1200
+        onTriggered: {
+            const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
+            shot("1-normal", () => {
+                corner.open = true;
+                Qt.callLater(() => tmr.start());
+            });
+        }
+    }
+    Timer {
+        id: tmr; interval: 700
+        property int n: 0
+        readonly property var secs: ["animacao", "efeitos", "relogio", "player", "musicas", "aparencia"]
+        onTriggered: {
+            const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
+            const clock = layer.children.find(c => c.keyPreset === "ClockPos");
+            if (n === 0) { shot("2-canto", () => { corner.openPanel(); n++; start(); }); return; }
+            if (n >= 1 && n <= secs.length) {
+                panelSection(secs[n - 1]);
+                Qt.callLater(() => shot("3-painel-" + secs[n - 1], () => { n++; start(); }));
+                return;
+            }
+            if (n === secs.length + 1) {
+                panelSection("musicas");
+                const panel = corner.children.find(c => c.hasOwnProperty("section"));
+                panel.children.find(c => c.hasOwnProperty("openFor")).openFor({ path: "/x/y.flac", title: "In The End", artist: "Linkin Park", album: "", list: "Foco", name: "In The End [Official HD Music Video] - Linkin Park" });
+                n++; interval: 900; start(); return;
+            }
+            if (n === secs.length + 2) {
+                shot("5-editor", () => { n++; start(); });
+                return;
+            }
+            if (n === secs.length + 3) {
+                corner.panelOpen = false; corner.open = false; layer.editMode = true;
+                clock.lift(20, 20);
+                clock.moveTo(layer.width / 2 - clock.width / 2 + 20 + 5, 300);
+                console.log("guia vertical:", layer.guideV, "x do relógio:", clock.tx, "centro:", (layer.width - clock.width) / 2);
+                n++; interval = 1500; start(); return;
+            }
+            shot("4-arrastando", () => Qt.quit());
+        }
+    }
+    function panelSection(s) {
+        const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
+        const panel = corner.children.find(c => c.hasOwnProperty("section"));
+        panel.section = s;
+    }
+}
