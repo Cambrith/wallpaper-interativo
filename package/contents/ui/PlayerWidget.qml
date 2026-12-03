@@ -329,6 +329,12 @@ Movable {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: pw.host.nextPlaylist()
                     }
+                    Tip {
+                        below: true
+                        show: chipArea.containsMouse
+                        text: "Playlist: " + (pw.host.activeList || "Todas")
+                        hint: "Clique para ir para a próxima"
+                    }
                 }
 
                 // no modo compacto, os botões ficam na mesma linha
@@ -595,16 +601,20 @@ Movable {
                     size: 32
                     active: pw.host.sleepMode !== 0
                     badge: pw.host.sleepMode === 0 ? "" : (pw.host.sleepMode < 0 ? "♪" : String(pw.host.sleepLeft))
+                    tooltip: pw.host.sleepMode === 0 ? "Timer de sono"
+                           : (pw.host.sleepMode < 0 ? "Pausa no fim desta faixa" : `Pausa em ${pw.host.sleepLeft} min`)
+                    hint: pw.host.sleepMode === 0 ? "Clique para pausar a música depois de um tempo" : "Clique para mudar o tempo ou desligar"
                     onClicked: pw.host.cycleSleep()
                 }
                 IconButton {
                     icon: "media-playlist-shuffle"
                     size: 32
                     active: pw.cfg.Shuffle
-                    tooltip: "Ordem aleatória"
+                    tooltip: pw.cfg.Shuffle ? "Ordem aleatória ligada" : "Ordem aleatória"
+                    hint: pw.cfg.Shuffle ? "Clique para tocar na ordem da lista" : "Clique para embaralhar as faixas"
                     onClicked: pw.host.wallpaper.setConfig("Shuffle", !pw.cfg.Shuffle)
                 }
-                IconButton { icon: "media-skip-backward"; size: 36; onClicked: pw.music.command("prev") }
+                IconButton { icon: "media-skip-backward"; size: 36; tooltip: "Anterior"; hint: "Volta ao início se já passou de 4 s"; onClicked: pw.music.command("prev") }
                 // botão principal
                 Rectangle {
                     width: 52
@@ -629,8 +639,12 @@ Movable {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: pw.count ? pw.music.command("toggle") : Qt.openUrlExternally(pw.cfg.MusicFolder)
                     }
+                    Tip {
+                        show: playArea.containsMouse && !playArea.pressed
+                        text: !pw.count ? "Abrir pasta de músicas" : (pw.music.playing ? "Pausar" : "Tocar")
+                    }
                 }
-                IconButton { icon: "media-skip-forward"; size: 36; onClicked: pw.music.command("next") }
+                IconButton { icon: "media-skip-forward"; size: 36; tooltip: "Próxima"; onClicked: pw.music.command("next") }
                 // cada clique repete mais uma vez: desligado → 1× → 2× → 3× → 5× → sem parar → desligado
                 IconButton {
                     readonly property int count: pw.cfg.RepeatCount
@@ -638,7 +652,8 @@ Movable {
                     size: 32
                     active: count !== 0
                     badge: count === 0 ? "" : (count < 0 ? "∞" : String(count))
-                    tooltip: count === 0 ? "Repetir esta música" : (count < 0 ? "Repetindo sem parar" : `Repetir ${count} ${count === 1 ? "vez" : "vezes"}`)
+                    tooltip: count === 0 ? "Repetir esta música" : (count < 0 ? "Repetindo sem parar" : `Repete mais ${count} ${count === 1 ? "vez" : "vezes"}`)
+                    hint: count < 0 ? "Clique para desligar" : "Cada clique repete mais uma vez"
                     onClicked: {
                         const steps = [0, 1, 2, 3, 5, -1];
                         pw.host.wallpaper.setConfig("RepeatCount", steps[(steps.indexOf(count) + 1) % steps.length]);
@@ -649,8 +664,72 @@ Movable {
                     icon: pw.volumeIcon
                     size: 32
                     active: pw.cfg.MusicVolume === 0
+                    tooltip: pw.cfg.MusicVolume === 0 ? "Sem som" : `Volume ${pw.cfg.MusicVolume}%`
+                    hint: pw.cfg.MusicVolume === 0 ? "Clique para voltar o som" : "Clique para silenciar · role o mouse para ajustar"
                     onClicked: pw.toggleMute()
                 }
+            }
+        }
+    }
+
+    // dica flutuante: aparece depois de um instante com o mouse parado, sobe com fade
+    component Tip: Rectangle {
+        id: tip
+        property string text
+        property string hint: ""
+        property bool show: false
+        property bool below: false
+        readonly property bool shown: armed && text !== "" && !pw.host.editMode
+        property bool armed: false
+        onShowChanged: { if (show) delay.restart(); else { delay.stop(); armed = false; } }
+        Timer { id: delay; interval: 450; onTriggered: tip.armed = true }
+
+        z: 1000
+        // centralizada no botão, mas sem sair das laterais do player
+        x: {
+            const want = (parent.width - width) / 2;
+            if (!shown)
+                return want;
+            const p = parent.mapToItem(pw, 0, 0);
+            return Math.max(-p.x - 6, Math.min(want, pw.width - p.x - width + 6));
+        }
+        y: below ? parent.height + 8 + (shown ? 0 : -4) : -height - 8 + (shown ? 0 : 4)
+        Behavior on y { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        opacity: shown ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 140 } }
+        width: Math.min(240, tipCol.implicitWidth + 22)
+        height: tipCol.implicitHeight + 14
+        radius: 10
+        color: Qt.rgba(0.03, 0.045, 0.08, 0.96)
+        border.width: 1
+        border.color: Qt.rgba(1, 1, 1, 0.10)
+        Column {
+            id: tipCol
+            anchors.centerIn: parent
+            width: Math.min(218, Math.max(tipTitle.implicitWidth, tipHint.visible ? tipHint.implicitWidth : 0))
+            spacing: 2
+            Text {
+                id: tipTitle
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: tip.text
+                color: pw.t.ink
+                font.family: pw.t.font
+                font.pixelSize: 12
+                font.weight: Font.Medium
+                elide: Text.ElideRight
+            }
+            Text {
+                id: tipHint
+                width: parent.width
+                visible: tip.hint !== ""
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: tip.hint
+                color: pw.t.inkDim
+                font.family: pw.t.font
+                font.pixelSize: 11
             }
         }
     }
@@ -661,6 +740,7 @@ Movable {
         property int size: 32
         property bool active: false
         property string tooltip: ""
+        property string hint: ""      // segunda linha da dica (o que o clique faz)
         property string badge: ""     // selo com número no canto (ex.: repetições)
         signal clicked
         width: size
@@ -723,6 +803,7 @@ Movable {
             }
         }
         onBadgeChanged: if (badge !== "") pop.restart()
+        Tip { show: ma.containsMouse && !ma.pressed; text: ib.tooltip; hint: ib.hint }
         MouseArea {
             id: ma
             anchors.fill: parent

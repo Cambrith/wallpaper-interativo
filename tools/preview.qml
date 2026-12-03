@@ -40,6 +40,7 @@ Window {
         }
     }
 
+    property var volTip: null
     property string out: Qt.application.arguments[Qt.application.arguments.length - 1]
     property int step: 0
     function shot(name, next) {
@@ -50,6 +51,12 @@ Window {
         onTriggered: {
             shot("0-ocioso", () => {
                 layer.fakePlaying();
+                // dica do botão de volume (simula o mouse parado em cima) para a foto 1
+                const tips = [];
+                const walk = it => { for (const c of it.children) { if (c.hasOwnProperty("armed")) tips.push(c); walk(c); } };
+                walk(layer);
+                win.volTip = tips.find(t => t.text.indexOf("Volume") === 0) || null;
+                if (win.volTip) win.volTip.armed = true;
                 first.start();   // espera a capa e as tags serem lidas
             });
         }
@@ -59,6 +66,7 @@ Window {
         onTriggered: {
             const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
             shot("1-normal", () => {
+                if (win.volTip) win.volTip.armed = false;
                 corner.open = true;
                 Qt.callLater(() => tmr.start());
             });
