@@ -2,8 +2,9 @@
  * Base dos widgets posicionáveis (relógio, player).
  *
  * Mover: segure o widget por um instante e arraste (no modo "Organizar", basta arrastar).
- * O widget "levanta" com uma sombra suave, segue o mouse com uma mola leve, é puxado
- * para o centro e para as margens da tela (com linhas-guia) e assenta ao soltar.
+ * Ao segurar ele afunda um pouco (sinal de que vai soltar do lugar), depois "levanta" com
+ * sombra, segue o mouse com uma mola, inclina de leve na direção do movimento, é puxado
+ * para o centro e para as margens da tela (com linhas-guia) e assenta com um quique suave.
  * A posição fica salva em fração da tela (0..1), então sobrevive a troca de resolução.
  */
 import QtQuick
@@ -61,8 +62,9 @@ Item {
     property bool ready: false
     x: tx
     y: ty
-    Behavior on x { enabled: m.ready; SpringAnimation { spring: 3.2; damping: 0.34; epsilon: 0.2 } }
-    Behavior on y { enabled: m.ready; SpringAnimation { spring: 3.2; damping: 0.34; epsilon: 0.2 } }
+    // mola: firme o bastante para acompanhar o mouse, macia o bastante para não parecer colada
+    Behavior on x { enabled: m.ready; SpringAnimation { spring: 4.2; damping: 0.42; mass: 0.9; epsilon: 0.25 } }
+    Behavior on y { enabled: m.ready; SpringAnimation { spring: 4.2; damping: 0.42; mass: 0.9; epsilon: 0.25 } }
 
     // ---------- levantar / arrastar / soltar ----------
     property bool lifted: false
@@ -70,27 +72,40 @@ Item {
     property real grabY: 0
     readonly property int snap: 16
 
-    scale: lifted ? 1.035 : 1
-    Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.6 } }
+    // segurando (antes de levantar): afunda; levantado: cresce; ao soltar: volta com um quique
+    property bool pressing: false
+    scale: lifted ? 1.045 : (pressing ? 0.975 : 1)
+    Behavior on scale { SpringAnimation { spring: 5.5; damping: 0.30; epsilon: 0.0005 } }
     z: lifted ? 10 : 0
+
+    // inclinação conforme a velocidade horizontal (volta ao reto quando o mouse para)
+    property real tilt: 0
+    rotation: tilt
+    Behavior on tilt { SpringAnimation { spring: 3.5; damping: 0.28; epsilon: 0.01 } }
+    property real lastTx: 0
+    Timer { id: settleTilt; interval: 70; onTriggered: m.tilt = 0 }
 
     // sombra que aparece quando o widget é levantado
     BorderImage {
         z: -2
         anchors.fill: parent
         anchors.margins: -32
-        anchors.topMargin: -26
-        anchors.bottomMargin: -40
         source: "../images/sombra.png"
         border { left: 48; top: 48; right: 48; bottom: 48 }
-        opacity: m.lifted && m.liftShadow ? 0.55 : 0
+        anchors.topMargin: m.lifted ? -14 : -26
+        anchors.bottomMargin: m.lifted ? -52 : -40
+        Behavior on anchors.topMargin { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        opacity: m.lifted && m.liftShadow ? 0.7 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
     }
 
     function lift(mx, my) {
         grabX = mx;
         grabY = my;
+        pressing = false;
+        lastTx = tx;
         lifted = true;
     }
     function moveTo(px, py) {
@@ -107,6 +122,9 @@ Item {
         else if (Math.abs(ny - maxY) < snap) { ny = maxY; gh = maxY + height; }
         host.guideV = gv;
         host.guideH = gh;
+        tilt = Math.max(-3.5, Math.min(3.5, (nx - lastTx) * 0.28));
+        lastTx = nx;
+        settleTilt.restart();
         tx = nx;
         ty = ny;
     }
@@ -114,6 +132,7 @@ Item {
         if (!lifted)
             return;
         lifted = false;
+        tilt = 0;
         host.guideV = -1;
         host.guideH = -1;
         host.wallpaper.setConfig(keyX, tx / host.width);
@@ -136,6 +155,8 @@ Item {
         onPressed: mouse => {
             if (m.host.editMode)
                 m.lift(mouse.x - anchors.margins, mouse.y - anchors.margins);
+            else
+                m.pressing = true;
         }
         onPressAndHold: mouse => {
             if (!m.lifted)
@@ -147,8 +168,8 @@ Item {
             const p = mapToItem(m.host, mouse.x, mouse.y);
             m.moveTo(p.x, p.y);
         }
-        onReleased: m.drop()
-        onCanceled: m.drop()
+        onReleased: { m.pressing = false; m.drop(); }
+        onCanceled: { m.pressing = false; m.drop(); }
     }
 
     // contorno suave no modo "Organizar"

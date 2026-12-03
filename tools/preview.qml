@@ -41,6 +41,7 @@ Window {
     }
 
     property var volTip: null
+    property var dragPl: null
     property string out: Qt.application.arguments[Qt.application.arguments.length - 1]
     property int step: 0
     function shot(name, next) {
@@ -102,7 +103,25 @@ Window {
                 console.log("guia vertical:", layer.guideV, "x do relógio:", clock.tx, "centro:", (layer.width - clock.width) / 2);
                 n++; interval = 1500; start(); return;
             }
-            shot("4-arrastando", () => Qt.quit());
+            if (n === secs.length + 4) {
+                shot("4-arrastando", () => {
+                    clock.drop();
+                    layer.editMode = false;
+                    // player: segura, levanta e é arrastado para a direita; fotos durante o movimento
+                    const pl = layer.children.find(c => c.keyX === "PlayerX");
+                    pl.pressing = true;
+                    win.dragPl = pl;
+                    n++; interval = 120; start();
+                });
+                return;
+            }
+            const pl = win.dragPl;
+            const k = n - secs.length - 5;
+            if (k === 0) { shot("7-segurando", () => { pl.lift(100, 60); n++; interval = 300; start(); }); return; }
+            if (k === 1) { pl.moveTo(pl.x + 100 + 500, pl.y + 60 - 120); n++; interval = 90; start(); return; }
+            if (k === 2) { shot("8-movendo", () => { n++; interval = 700; start(); }); return; }
+            if (k === 3) { shot("9-levantado", () => { pl.drop(); n++; interval = 90; start(); }); return; }
+            shot("10-assentando", () => Qt.quit());
         }
     }
     function panelSection(s) {
