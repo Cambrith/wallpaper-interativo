@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Teste do visualizador</title>
+<style>
+  body { margin: 0; background: #0b1018; color: #eef3fb; font: 13px Inter, sans-serif; display: grid; place-items: center; height: 100vh; }
+  .card { width: 344px; padding: 18px; border-radius: 18px; background: rgba(10,15,25,.72); border: 1px solid rgba(160,200,255,.16); }
+  #viz { width: 344px; height: 60px; display: block; }
+  button { margin-top: 12px; padding: 8px 16px; border-radius: 16px; border: 0; background: #dc9289; color: #0b1220; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+  <!-- Teste do visualizador do player (sem som: volume 0; as barras leem o sinal antes do volume).
+       Uso: abrir com ?musica=file:///caminho/para/musica.flac -->
+  <div class="card">
+    <canvas id="viz"></canvas>
+    <button id="go">Tocar sem som</button>
+  </div>
+  <script src="../package/contents/ui/audio/audio.js"></script>
+  <script>
+    const url = new URLSearchParams(location.search).get("musica");
+    wp.setSettings({ volume: 0, shuffle: false, repeatCount: 0, autoplay: false, visualizer: true, accent: "#dc9289",
+                     visible: true, normalize: true, crossfade: 0, smoothPause: false });
+    wp.setPlaylist([{ url, name: "teste", lufs: -10.5 }]);
+    document.getElementById("go").onclick = () => { wp.command("toggle"); setTimeout(() => wp.command("seek", 0.38), 300); };
+  </script>
+</body>
+</html>

@@ -221,6 +221,12 @@ const commands = {
     const p = state.order.indexOf(i);
     if (p >= 0) transition(p, skipFade());
   },
+  // enquanto você arrasta a linha do tempo, as barras pintam até o ponto do mouse
+  preview(frac) {
+    viz.preview = typeof frac === "number" ? Math.max(0, Math.min(1, frac)) : null;
+    viz.dirty = true;
+    loop.wake();
+  },
   // retoma de onde parou: deixa a faixa pronta, parada, na posição salva
   cue(arg) {
     if (!arg || A().item) return;
@@ -265,75 +271,139 @@ for (const d of decks) {
 const canvas = document.getElementById("viz");
 const g = canvas.getContext("2d");
 const viz = {
-  data: null, levels: null,
+  data: null, levels: null, disp: null,
+  preview: null,     // posição (0..1) enquanto você arrasta a linha do tempo
+  dirty: true,       // precisa redesenhar uma vez (seek, troca de cor, pausa)
+  settling: false,   // barras descendo devagar depois de pausar
   resize() {
     const r = devicePixelRatio || 1;
     canvas.width = Math.round(canvas.clientWidth * r);
     canvas.height = Math.round(canvas.clientHeight * r);
+    this.dirty = true;
   },
   clear() { g.clearRect(0, 0, canvas.width, canvas.height); },
+  // desenha um quadro; devolve true enquanto as barras ainda estão se mexendo
   draw() {
-    this.clear();
-    if (!analyser) return;
-    analyser.getByteFrequencyData(this.data);
     const r = devicePixelRatio || 1;
     const W = canvas.width, H = canvas.height;
-    // barras verticais crescendo a partir da base, como um equalizador
-    const gap = 3 * r;
-    const bars = Math.max(16, Math.floor((W + gap) / (7 * r + gap)));
-    if (!this.levels || this.levels.length !== bars) this.levels = new Float32Array(bars);
-    const bw = (W - gap * (bars - 1)) / bars;
-    const floor = Math.max(2, Math.round(2 * r));
-    // faixas em escala logarítmica de 40 Hz a 16 kHz: cada barra cobre a mesma "oitava visual"
-    const hzPerBin = ctx.sampleRate / analyser.fftSize;
-    const f0 = 40, f1 = 16000;
-    const accent = "#" + String(state.settings.accent).replace("#", "").slice(-6);
-    const grad = g.createLinearGradient(0, H, 0, 0);
-    grad.addColorStop(0, accent + "8c");
-    grad.addColorStop(1, accent);
-    g.fillStyle = grad;
-    for (let i = 0; i < bars; i++) {
-      const lo = f0 * Math.pow(f1 / f0, i / bars);
-      const hi = f0 * Math.pow(f1 / f0, (i + 1) / bars);
-      const a = Math.max(1, Math.floor(lo / hzPerBin));
-      const b = Math.max(a + 1, Math.ceil(hi / hzPerBin));
-      let sum = 0, peak = 0;
-      for (let k = a; k < b && k < this.data.length; k++) { sum += this.data[k]; peak = Math.max(peak, this.data[k]); }
-      // mistura média e pico: estável nos graves, vivo nos agudos
-      let v = (0.55 * sum / (b - a) + 0.45 * peak) / 255;
-      // compensa a queda natural de energia nos agudos (+ ~5 dB no topo)
-      v = Math.min(1, v * (0.9 + 0.45 * i / bars));
-      // sobe rápido, desce suave
-      const cur = this.levels[i];
-      this.levels[i] = v > cur ? cur + (v - cur) * 0.6 : cur + (v - cur) * 0.18;
-      const lv = Math.pow(this.levels[i], 1.15);
-      const h = Math.max(floor, lv * H);
-      const x = i * (bw + gap);
-      const rr = Math.min(bw / 2, 3 * r);
-      g.globalAlpha = 0.5 + 0.5 * lv;
-      g.beginPath();
-      g.roundRect(x, H - h, bw, h, [rr, rr, 1 * r, 1 * r]);
-      g.fill();
+    this.clear();
+    if (!state.settings.visualizer) return false;
+
+    // barras finas (4 px + 2 px de espaço) em escala logarítmica de 40 Hz a 16 kHz
+    const gap = 2 * r;
+    const bars = Math.max(24, Math.floor((W + gap) / (4 * r + gap)));
+    if (!this.levels || this.levels.length !== bars) {
+      this.levels = new Float32Array(bars);
+      this.disp = new Float32Array(bars);
     }
-    g.globalAlpha = 1;
+    const bw = (W - gap * (bars - 1)) / bars;
+    const el = A().el;
+    const live = analyser && !el.paused && !pausing;
+    if (live) analyser.getByteFrequencyData(this.data);
+    const hzPerBin = ctx ? ctx.sampleRate / analyser.fftSize : 21.5;
+    const f0 = 40, f1 = 10000;
+    let moving = false;
+    for (let i = 0; i < bars; i++) {
+      let v = 0;
+      if (live) {
+        const lo = f0 * Math.pow(f1 / f0, i / bars);
+        const hi = f0 * Math.pow(f1 / f0, (i + 1) / bars);
+        const a = Math.max(1, Math.floor(lo / hzPerBin));
+        const b = Math.max(a + 1, Math.ceil(hi / hzPerBin));
+        let sq = 0, peak = 0, n = 0;
+        for (let k = a; k < b && k < this.data.length; k++) {
+          const x = this.data[k] / 255;
+          sq += x * x; peak = Math.max(peak, x); n++;
+        }
+        // energia (RMS) da faixa com um pouco do pico: estável e ainda vivo
+        v = 0.6 * Math.sqrt(sq / Math.max(1, n)) + 0.4 * peak;
+        v = Math.min(1, v * (0.85 + 0.8 * i / bars));     // compensa a queda natural dos agudos
+        v = Math.max(0, (v - 0.2) / 0.8);                  // corta o "chão" de ruído: mais contraste
+      }
+      // sobe rápido (ataque); desce mais devagar nos graves e mais rápido nos agudos (soltura)
+      const cur = this.levels[i];
+      const release = 0.09 + 0.12 * (i / bars);
+      this.levels[i] = v > cur ? cur + (v - cur) * 0.62 : cur + (v - cur) * release;
+      if (this.levels[i] > 0.004) moving = true;
+    }
+    // ganho automático só do desenho: trechos baixos também preenchem a altura (sobe rápido, desce em ~4 s)
+    let top = 0;
+    for (let i = 0; i < bars; i++) top = Math.max(top, this.levels[i]);
+    this.agc = Math.max(0.3, top, (this.agc || 0.3) * 0.992);
+    const k = 0.95 / this.agc;
+    // suaviza com as vizinhas: o contorno fica orgânico, sem dentes
+    for (let i = 0; i < bars; i++) {
+      const l = this.levels[Math.max(0, i - 1)], c = this.levels[i], rr = this.levels[Math.min(bars - 1, i + 1)];
+      this.disp[i] = Math.min(1, (0.16 * l + 0.68 * c + 0.16 * rr) * k);
+    }
+
+    // ponto da música: a parte já tocada fica na cor de destaque
+    const dur = el.duration;
+    const frac = this.preview !== null ? this.preview : (isFinite(dur) && dur > 0 ? el.currentTime / dur : 0);
+    const splitX = frac * W;
+    const accent = "#" + String(state.settings.accent).replace("#", "").slice(-6);
+    const floor = 2 * r;
+    const rad = Math.min(bw / 2, 2 * r);
+
+    const played = g.createLinearGradient(0, H, 0, 0);
+    played.addColorStop(0, accent + "b3");
+    played.addColorStop(1, accent);
+    const rest = g.createLinearGradient(0, H, 0, 0);
+    rest.addColorStop(0, "rgba(238,243,251,0.16)");
+    rest.addColorStop(1, "rgba(238,243,251,0.34)");
+
+    const path = (from, to) => {
+      g.beginPath();
+      for (let i = from; i < to; i++) {
+        const h = Math.max(floor, Math.pow(this.disp[i], 1.45) * H);
+        g.roundRect(i * (bw + gap), H - h, bw, h, [rad, rad, 0, 0]);
+      }
+    };
+    const cut = Math.max(0, Math.min(bars, Math.round(splitX / (bw + gap))));
+    // brilho suave atrás da parte tocada
+    g.save();
+    g.shadowColor = accent;
+    g.shadowBlur = 10 * r;
+    g.globalAlpha = 0.35;
+    g.fillStyle = played;
+    path(0, cut);
+    g.fill();
+    g.restore();
+    g.fillStyle = played;
+    path(0, cut);
+    g.fill();
+    g.fillStyle = rest;
+    path(cut, bars);
+    g.fill();
+    return moving;
   },
 };
 
-// laço de desenho: 30 quadros/s, só quando toca, está visível e o visualizador está ligado
+// laço de desenho: 30 quadros/s enquanto toca; depois de pausar, as barras descem devagar e o laço para
 const loop = {
   running: false, last: 0,
-  needed() { return !A().el.paused && state.settings.visualizer && state.settings.visible && !document.hidden; },
+  playing() { return !A().el.paused && !pausing; },
+  needed() {
+    if (!state.settings.visible || document.hidden) return false;
+    return (this.playing() && state.settings.visualizer) || viz.settling || viz.dirty;
+  },
   wake() {
+    if (!this.playing()) viz.settling = true;
     if (!this.running && this.needed()) { this.running = true; requestAnimationFrame((t) => this.tick(t)); }
   },
   tick(t) {
-    if (!this.needed()) { this.running = false; viz.clear(); return; }
-    if (t - this.last >= 33) { this.last = t; viz.draw(); }
+    if (!this.needed()) { this.running = false; return; }
+    if (t - this.last >= 33) {
+      this.last = t;
+      viz.dirty = false;
+      const moving = viz.draw();
+      if (!this.playing() && !moving) viz.settling = false;
+    }
     requestAnimationFrame((tt) => this.tick(tt));
   },
 };
 document.addEventListener("visibilitychange", () => loop.wake());
-addEventListener("resize", () => viz.resize());
+addEventListener("resize", () => { viz.resize(); loop.wake(); });
 viz.resize();
 
 // ---------- API chamada pelo QML ----------
@@ -347,6 +417,7 @@ window.wp = {
     if (prevRepeat !== s.repeatCount) state.repeatLeft = Math.max(0, s.repeatCount);
     if (master && !pausing) ramp(master.gain, state.settings.volume, 0.12);
     if (prevNorm !== s.normalize && A().gain && !state.fading) ramp(A().gain.gain, trackGain(A().item), 0.8);
+    viz.dirty = true;
     if (prevShuffle !== s.shuffle && state.playlist.length) {
       const cur = state.pos >= 0 ? state.order[state.pos] : -1;
       buildOrder();

@@ -121,7 +121,20 @@ Window {
             if (k === 1) { pl.moveTo(pl.x + 100 + 500, pl.y + 60 - 120); n++; interval = 90; start(); return; }
             if (k === 2) { shot("8-movendo", () => { n++; interval = 700; start(); }); return; }
             if (k === 3) { shot("9-levantado", () => { pl.drop(); n++; interval = 90; start(); }); return; }
-            shot("10-assentando", () => Qt.quit());
+            if (k === 4) {
+                shot("10-assentando", () => {
+                    // simula arrastar a linha do tempo até 60%
+                    const all = [];
+                    const walk = it => { for (const c of it.children) { if (c.hasOwnProperty("dragging") && c.hasOwnProperty("frac")) all.push(c); walk(c); } };
+                    walk(pl);
+                    const sc = all[0];
+                    sc.dragging = true; sc.frac = 0.6;
+                    pl.music.command("preview", 0.6);
+                    n++; interval = 500; start();
+                });
+                return;
+            }
+            shot("11-tempo", () => Qt.quit());
         }
     }
     function panelSection(s) {

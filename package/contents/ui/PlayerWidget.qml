@@ -26,10 +26,12 @@ Movable {
     // letra sincronizada: linha atual pela posição "ao vivo"
     readonly property bool showLyrics: cfg.ShowLyrics && music.lyrics.length > 0 && !compact
     property real livePos: music.pos
+    readonly property real liveFrac: music.dur > 0 ? Math.max(0, Math.min(1, livePos / music.dur)) : 0
+    property bool showRemaining: false
     Timer {
         interval: 200
         repeat: true
-        running: pw.showLyrics && pw.music.playing && pw.visible && pw.host.wallpaper.desktopVisible
+        running: pw.music.playing && pw.visible && pw.host.wallpaper.desktopVisible
         onTriggered: pw.livePos = pw.music.pos + (Date.now() - pw.music.posStamp) / 1000
     }
     readonly property int lyricIndex: {
@@ -346,18 +348,22 @@ Movable {
                 }
             }
 
-            // ----- visualizador (página web transparente, só desenha) -----
+            // ----- barras ao vivo em pé sobre a linha do tempo -----
+            // A parte já tocada das barras fica na cor de destaque; arraste em qualquer ponto para mudar o tempo.
             Item {
+                id: stage
                 Layout.fillWidth: true
-                Layout.preferredHeight: pw.compact ? 28 : 56
-                visible: pw.cfg.ShowVisualizer && !pw.empty
+                Layout.preferredHeight: pw.compact ? 28 : (pw.cfg.ShowVisualizer ? 72 : 22)
+                visible: !pw.empty
+                readonly property int lineZone: pw.compact ? 0 : 12     // faixa de baixo com a linha do tempo
+                readonly property real shownFrac: scrub.dragging ? scrub.frac : pw.liveFrac
 
                 WebEngineView {
                     id: engine
                     anchors.fill: parent
-                    // só entra na cena enquanto toca (parado, não custa nada para desenhar;
-                    // o áudio continua funcionando mesmo com a página escondida)
-                    visible: pw.music.playing
+                    anchors.bottomMargin: stage.lineZone
+                    // parado, a página guarda o último quadro (não custa nada); sem faixa, some
+                    visible: pw.hasTrack
                     opacity: (pw.showLyrics && pw.lyricLine !== "") || pw.volumeOsd ? 0.28 : 1
                     Behavior on opacity { NumberAnimation { duration: 300 } }
                     enabled: false // não pega mouse nem foco
@@ -396,6 +402,7 @@ Movable {
                 Item {
                     id: lyricBox
                     anchors.fill: parent
+                    anchors.bottomMargin: stage.lineZone
                     visible: pw.showLyrics && pw.hasTrack && !pw.volumeOsd
                     property string shown: pw.lyricLine
                     onShownChanged: lyricSwap.restart()
@@ -472,9 +479,10 @@ Movable {
                 Row {
                     id: rest
                     anchors.bottom: parent.bottom
+                    anchors.bottomMargin: stage.lineZone
                     width: parent.width
                     spacing: 3
-                    visible: !pw.music.playing
+                    visible: !pw.hasTrack && pw.cfg.ShowVisualizer
                     readonly property int bars: Math.max(16, Math.floor((width + 3) / 10))
                     Repeater {
                         model: rest.bars
@@ -484,6 +492,134 @@ Movable {
                             radius: 1
                             color: Qt.rgba(1, 1, 1, 0.14)
                         }
+                    }
+                }
+
+                // linha do tempo (base das barras)
+                Item {
+                    id: timeline
+                    visible: !pw.compact
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: stage.lineZone
+                    readonly property bool hot: scrub.containsMouse || scrub.dragging
+                    Rectangle {
+                        id: lineTrack
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width
+                        height: timeline.hot ? 5 : 3
+                        radius: height / 2
+                        color: Qt.rgba(1, 1, 1, 0.12)
+                        Behavior on height { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                        Rectangle {
+                            width: Math.max(height, parent.width * stage.shownFrac)
+                            height: parent.height
+                            radius: parent.radius
+                            color: pw.accent
+                        }
+                    }
+                    // bolinha do ponto atual: cresce ao passar o mouse e mais ainda ao arrastar
+                    Rectangle {
+                        x: parent.width * stage.shownFrac - width / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 14
+                        height: 14
+                        radius: 7
+                        color: pw.t.ink
+                        border.width: 3
+                        border.color: pw.accent
+                        scale: scrub.dragging ? 1.15 : (timeline.hot ? 1 : 0)
+                        opacity: timeline.hot && pw.hasTrack ? 1 : 0
+                        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+                        Behavior on opacity { NumberAnimation { duration: 140 } }
+                    }
+                }
+
+                // guia vertical no ponto do mouse (atravessa as barras)
+                Rectangle {
+                    visible: !pw.compact && scrub.containsMouse && !scrub.dragging && pw.music.dur > 0
+                    x: Math.round(scrub.mouseX)
+                    y: 4
+                    width: 1
+                    height: parent.height - stage.lineZone / 2 - 4
+                    color: Qt.rgba(1, 1, 1, 0.28)
+                }
+
+                // etiqueta com o tempo: segue o mouse (ou a bolinha, ao arrastar)
+                Rectangle {
+                    id: timeTag
+                    readonly property real at: scrub.dragging ? stage.width * scrub.frac : scrub.mouseX
+                    visible: opacity > 0
+                    opacity: !pw.compact && (scrub.containsMouse || scrub.dragging) && pw.music.dur > 0 ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 120 } }
+                    x: Math.max(-4, Math.min(stage.width - width + 4, at - width / 2))
+                    y: -height + 2
+                    z: 20
+                    width: tagText.implicitWidth + 18
+                    height: 24
+                    radius: 12
+                    color: scrub.dragging ? pw.accent : Qt.rgba(0.03, 0.045, 0.08, 0.96)
+                    border.width: scrub.dragging ? 0 : 1
+                    border.color: Qt.rgba(1, 1, 1, 0.12)
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                    Text {
+                        id: tagText
+                        anchors.centerIn: parent
+                        text: pw.fmt(pw.music.dur * Math.max(0, Math.min(1, timeTag.at / stage.width)))
+                        color: scrub.dragging ? "#0b1220" : pw.t.ink
+                        font.family: pw.t.font
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        font.features: { "tnum": 1 }
+                    }
+                    // biquinho apontando para baixo
+                    Rectangle {
+                        width: 8
+                        height: 8
+                        rotation: 45
+                        x: Math.max(6, Math.min(parent.width - 14, timeTag.at - timeTag.x - 4))
+                        y: parent.height - 5
+                        z: -1
+                        color: parent.color
+                    }
+                }
+
+                // arrastar o tempo: pressione em qualquer ponto das barras ou da linha e arraste
+                MouseArea {
+                    id: scrub
+                    anchors.fill: parent
+                    anchors.bottomMargin: -4
+                    z: 10
+                    enabled: pw.hasTrack && !pw.compact && !pw.host.editMode
+                    hoverEnabled: true
+                    preventStealing: true
+                    cursorShape: dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                    property bool dragging: false
+                    property real frac: 0
+                    function at(x) { return Math.max(0, Math.min(1, x / width)); }
+                    onPressed: mouse => {
+                        dragging = true;
+                        frac = at(mouse.x);
+                        pw.music.command("preview", frac);
+                    }
+                    onPositionChanged: mouse => {
+                        if (!dragging)
+                            return;
+                        frac = at(mouse.x);
+                        pw.music.command("preview", frac);
+                    }
+                    onReleased: {
+                        if (!dragging)
+                            return;
+                        pw.music.command("seek", frac);
+                        pw.livePos = frac * pw.music.dur;
+                        pw.music.command("preview", null);
+                        dragging = false;
+                    }
+                    onCanceled: {
+                        pw.music.command("preview", null);
+                        dragging = false;
                     }
                 }
             }
@@ -518,75 +654,34 @@ Movable {
                 }
             }
 
-            // ----- barra de progresso -----
-            ColumnLayout {
+            // ----- tempos -----
+            RowLayout {
                 Layout.fillWidth: true
+                Layout.topMargin: -6
                 visible: !pw.compact && !pw.empty
-                spacing: 4
-                Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 14
-                    Rectangle {
-                        id: track
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width
-                        height: seekArea.containsMouse ? 5 : 3
-                        radius: height / 2
-                        color: Qt.rgba(1, 1, 1, 0.12)
-                        Behavior on height { NumberAnimation { duration: 100 } }
-                        Rectangle {
-                            id: fill
-                            width: pw.music.dur > 0 ? parent.width * Math.min(1, pw.music.pos / pw.music.dur) : 0
-                            height: parent.height
-                            radius: parent.radius
-                            color: pw.accent
-                        }
-                        Rectangle {
-                            x: fill.width - width / 2
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 12
-                            height: 12
-                            radius: 6
-                            color: pw.t.ink
-                            opacity: seekArea.containsMouse && pw.hasTrack ? 1 : 0
-                            Behavior on opacity { NumberAnimation { duration: 120 } }
-                        }
-                    }
-                    MouseArea {
-                        id: seekArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: pw.hasTrack && !pw.host.editMode
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: mouse => pw.music.command("seek", mouse.x / width)
-                    }
-                    // tempo do ponto onde o mouse está
-                    Rectangle {
-                        visible: seekArea.containsMouse && pw.music.dur > 0
-                        x: Math.max(0, Math.min(parent.width - width, seekArea.mouseX - width / 2))
-                        y: -height - 4
-                        width: hoverTime.implicitWidth + 14
-                        height: 20
-                        radius: 10
-                        color: Qt.rgba(0.02, 0.03, 0.06, 0.92)
-                        border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.12)
-                        Text {
-                            id: hoverTime
-                            anchors.centerIn: parent
-                            text: pw.fmt(pw.music.dur * Math.max(0, Math.min(1, seekArea.mouseX / seekArea.width)))
-                            color: pw.t.ink
-                            font.family: pw.t.font
-                            font.pixelSize: 11
-                            font.features: { "tnum": 1 }
-                        }
-                    }
+                Text {
+                    text: pw.fmt(scrub.dragging ? scrub.frac * pw.music.dur : pw.livePos)
+                    color: scrub.dragging ? pw.t.ink : pw.t.inkFaint
+                    font.family: pw.t.font
+                    font.pixelSize: 11
+                    font.features: { "tnum": 1 }
                 }
-                RowLayout {
-                    Layout.fillWidth: true
-                    Text { text: pw.fmt(pw.music.pos); color: pw.t.inkFaint; font.family: pw.t.font; font.pixelSize: 11; font.features: { "tnum": 1 } }
-                    Item { Layout.fillWidth: true }
-                    Text { text: pw.fmt(pw.music.dur); color: pw.t.inkFaint; font.family: pw.t.font; font.pixelSize: 11; font.features: { "tnum": 1 } }
+                Item { Layout.fillWidth: true }
+                Text {
+                    text: pw.showRemaining ? "-" + pw.fmt(Math.max(0, pw.music.dur - pw.livePos)) : pw.fmt(pw.music.dur)
+                    color: remainArea.containsMouse ? pw.t.inkDim : pw.t.inkFaint
+                    font.family: pw.t.font
+                    font.pixelSize: 11
+                    font.features: { "tnum": 1 }
+                    MouseArea {
+                        id: remainArea
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pw.showRemaining = !pw.showRemaining
+                    }
+                    Tip { show: remainArea.containsMouse; text: pw.showRemaining ? "Mostrar duração total" : "Mostrar quanto falta" }
                 }
             }
 
