@@ -106,7 +106,7 @@ Item {
                     url: "file://" + f.path.split("/").map(encodeURIComponent).join("/"),
                     name: f.name, list: f.list,
                     title: f.title, artist: f.artist, album: f.album, year: f.year,
-                    cover: f.cover, complete: f.complete
+                    cover: f.cover, complete: f.complete, lufs: f.lufs
                 };
                 byUrl[t.url] = t;
                 if (f.list)
@@ -117,6 +117,7 @@ Item {
             layer.tracksAll = list;
             layer.playlistInfo = Object.keys(counts).sort((a, b) => a.localeCompare(b)).map(n => ({ name: n, count: counts[n] }));
             layer.rebuildVisible();
+            layer.afterScan(list);
         });
     }
 
@@ -179,6 +180,87 @@ Item {
         });
     }
 
+    // ---------- recursos de player moderno ----------
+    // cor do player: a da capa (se ligado) ou a cor de destaque escolhida
+    readonly property color playerAccent: cfg.CoverColors && music.coverColor !== "" ? music.coverColor : theme.accent
+    onPlayerAccentChanged: Qt.callLater(sendSettings)
+
+    // medição de volume (normalização) e letras online rodam em segundo plano depois da varredura
+    property bool measuring: false
+    property int lyricsCheckedFor: -1
+    function afterScan(list) {
+        if (!measuring && list.some(t => t.lufs === null || t.lufs === undefined)) {
+            measuring = true;
+            runTool(["medir", libraryRoot], () => { measuring = false; scan(); });
+        }
+        if (cfg.LyricsOnline && lyricsCheckedFor !== list.length) {
+            lyricsCheckedFor = list.length;
+            runTool(["letras", libraryRoot], r => {
+                if (r && r.letras > 0) { metaCache = {}; readMeta(music.url); }
+            });
+        }
+    }
+
+    // LRC -> [{ t, text }], ordenado; ignora linhas sem marca de tempo
+    function parseLrc(text) {
+        const out = [];
+        for (const line of String(text || "").split(/\r?\n/)) {
+            const re = /\[(\d+):(\d+(?:\.\d+)?)\]/g;
+            const words = line.replace(/\[[^\]]*\]/g, "").trim();
+            let m;
+            while ((m = re.exec(line)) !== null)
+                out.push({ t: parseInt(m[1]) * 60 + parseFloat(m[2]), text: words });
+        }
+        return out.sort((a, b) => a.t - b.t);
+    }
+
+    // retomar de onde parou
+    property bool resumeDone: false
+    function saveResume() {
+        if (!music.url || !cfg.ResumePlayback)
+            return;
+        wallpaper.setConfig("LastTrack", music.url);
+        wallpaper.setConfig("LastPos", Math.floor(music.pos));
+    }
+    Timer {
+        interval: 30000
+        repeat: true
+        running: layer.music.playing && layer.cfg.ResumePlayback
+        onTriggered: layer.saveResume()
+    }
+
+    // timer de sono: 0 = desligado, -1 = no fim da faixa, N = minutos
+    property int sleepMode: 0
+    property real sleepEnd: 0
+    property int sleepLeft: 0          // minutos que faltam (para o selo)
+    function cycleSleep() {
+        const steps = [0, 15, 30, 45, 60, 90, -1];
+        setSleep(steps[(steps.indexOf(sleepMode) + 1) % steps.length]);
+    }
+    function setSleep(m) {
+        sleepMode = m;
+        sleepEnd = m > 0 ? Date.now() + m * 60000 : 0;
+        sleepTick();
+    }
+    function sleepTick() {
+        if (sleepMode <= 0) { sleepLeft = 0; return; }
+        const ms = sleepEnd - Date.now();
+        sleepLeft = Math.max(1, Math.ceil(ms / 60000));
+        if (ms <= 12000) {
+            music.command("sleepFade", 12);   // abaixa o volume devagar por 12 s e pausa
+            sleepMode = 0;
+            sleepLeft = 0;
+        }
+    }
+    Timer { interval: 5000; repeat: true; running: layer.sleepMode > 0; onTriggered: layer.sleepTick() }
+    function onTrackChanged() {
+        if (sleepMode === -1 && music.playing) {
+            music.command("sleepFade", 1.5);
+            sleepMode = 0;
+        }
+        saveResume();
+    }
+
     // passa para a próxima playlist (Todas -> A -> B -> ... -> Todas)
     function nextPlaylist() {
         const all = [""].concat(playlistNames);
@@ -195,9 +277,16 @@ Item {
         const list = [];
         for (let i = 0; i < visibleTracks.count; i++) {
             const t = visibleTracks.get(i);
-            list.push({ url: t.fileUrl, name: t.fileBaseName });
+            const full = tracksByUrl[t.fileUrl];
+            list.push({ url: t.fileUrl, name: t.fileBaseName, lufs: full && typeof full.lufs === "number" ? full.lufs : null });
         }
         player.run(`wp.setPlaylist(${JSON.stringify(list)})`);
+        // retomar de onde parou (uma vez, quando a lista chega)
+        if (!resumeDone && music.ready && list.length) {
+            resumeDone = true;
+            if (cfg.ResumePlayback && cfg.LastTrack && !cfg.AutoplayMusic)
+                music.command("cue", { url: cfg.LastTrack, pos: cfg.LastPos });
+        }
     }
 
     function sendSettings() {
@@ -205,17 +294,24 @@ Item {
             volume: cfg.MusicVolume / 100,
             shuffle: cfg.Shuffle,
             repeatCount: cfg.RepeatCount,
+            normalize: cfg.Normalize,
+            crossfade: cfg.Crossfade,
+            smoothPause: cfg.SmoothPause,
             autoplay: cfg.AutoplayMusic,
             visualizer: cfg.ShowVisualizer && cfg.ShowPlayer,
-            accent: String(theme.accent),
+            accent: String(playerAccent),
             visible: wallpaper.desktopVisible
         })})`);
     }
 
     Connections {
         target: layer.wallpaper.configuration
-        function onValueChanged() {
+        function onValueChanged(key, value) {
             Qt.callLater(layer.sendSettings);
+            if (key === "LyricsOnline" && value) {
+                layer.lyricsCheckedFor = -1;
+                layer.afterScan(layer.tracksAll);
+            }
         }
     }
     Connections {
@@ -238,14 +334,23 @@ Item {
         property real dur: 0
         // capa e tags lidas do arquivo (vazias até a leitura terminar)
         property string cover: ""
+        property string coverColor: ""        // cor de destaque tirada da capa
+        property var lyrics: []               // [{ t: segundos, text }] da letra sincronizada
         property var tags: ({})
+        // posição "ao vivo" (a página manda 1x por segundo; aqui interpola para a letra andar suave)
+        property real posStamp: 0
+        onPosChanged: posStamp = Date.now()
         readonly property var info: {
             const f = layer.trackInfo(name);
             const t = layer.tracksByUrl[url] || {};
             return { title: t.title || tags.title || f.title, artist: t.artist || tags.artist || f.artist,
                      album: t.album || tags.album || "", year: t.year || String(tags.date || "").slice(0, 4) };
         }
-        onUrlChanged: layer.readMeta(url)
+        onUrlChanged: {
+            layer.readMeta(url);
+            layer.onTrackChanged();
+        }
+        onPlayingChanged: layer.saveResume()
         function command(cmd, arg) {
             player.run(`wp.command(${JSON.stringify(cmd)}, ${JSON.stringify(arg ?? null)})`);
         }
@@ -260,12 +365,16 @@ Item {
     }
     function readMeta(url) {
         music.cover = "";
+        music.coverColor = "";
+        music.lyrics = [];
         music.tags = {};
         if (!url)
             return;
         const c = metaCache[url];
         if (c) {
             music.cover = c.cover;
+            music.coverColor = c.color;
+            music.lyrics = c.lyrics;
             music.tags = c.tags;
             return;
         }
@@ -292,15 +401,24 @@ Item {
             const m = outText.match(/^CAPA:(.*)$/m);
             if (m)
                 cover = "file://" + m[1];
+            const cm = outText.match(/^COR:(#[0-9a-fA-F]{6})$/m);
+            const color = cm ? cm[1] : "";
+            let lyrics = [];
+            const lm = outText.match(/^LETRA:(.*)$/m);
+            if (lm) {
+                try { lyrics = layer.parseLrc(JSON.parse(lm[1])); } catch (e) {}
+            }
             let tags = {};
             try {
-                const t = JSON.parse(outText.slice(outText.indexOf("{"))).format.tags || {};
+                const t = JSON.parse(outText.slice(outText.indexOf("\n{") + 1)).format.tags || {};
                 for (const k in t)
                     tags[k.toLowerCase()] = String(t[k]).trim();
             } catch (e) {}
-            layer.metaCache[url] = { cover: cover, tags: tags };
+            layer.metaCache[url] = { cover: cover, color: color, lyrics: lyrics, tags: tags };
             if (layer.music.url === url) {
                 layer.music.cover = cover;
+                layer.music.coverColor = color;
+                layer.music.lyrics = lyrics;
                 layer.music.tags = tags;
             }
         }

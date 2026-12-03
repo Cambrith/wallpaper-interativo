@@ -375,11 +375,25 @@ Rectangle {
                                 }
                             }
                             ToggleRow { label: "Visualizador de áudio"; desc: "Barras que reagem à música"; key: "ShowVisualizer" }
+                            ToggleRow { label: "Letra sincronizada"; desc: "Mostra a linha cantada sobre as barras, quando a música tem letra"; key: "ShowLyrics" }
+                            ToggleRow { label: "Cores da capa"; desc: "O player assume a cor do álbum que está tocando"; key: "CoverColors" }
                             ToggleRow { label: "Ocultar quando parado"; desc: "Aparece só enquanto a música toca"; key: "PlayerHideWhenIdle" }
                         }
                         Group {
                             title: "Reprodução"
                             SliderRow { label: "Volume"; key: "MusicVolume"; from: 0; to: 100; step: 1; integer: true; fmt: v => Math.round(v) + "%" }
+                            ToggleRow { label: "Volume uniforme"; desc: "Todas as faixas no mesmo volume (-14 LUFS, como no Spotify)"; key: "Normalize" }
+                            Row2 {
+                                label: "Transição entre faixas"
+                                desc: "Mistura o fim de uma com o começo da outra"
+                                Segmented {
+                                    options: [{ v: 0, t: "Sem pausa" }, { v: 3, t: "3 s" }, { v: 6, t: "6 s" }, { v: 10, t: "10 s" }]
+                                    value: panel.cfg.Crossfade
+                                    onPicked: v => panel.set("Crossfade", v)
+                                }
+                            }
+                            ToggleRow { label: "Pausa suave"; desc: "Pausar, tocar e pular com fade curto, sem estalo"; key: "SmoothPause" }
+                            ToggleRow { label: "Continuar de onde parou"; desc: "Ao reiniciar, a última música volta na mesma posição"; key: "ResumePlayback" }
                             ToggleRow { label: "Ordem aleatória"; key: "Shuffle" }
                             Row2 {
                                 label: "Repetir faixa atual"
@@ -503,6 +517,18 @@ Rectangle {
                                     opacity: enabled ? 1 : 0.5
                                     onClicked: panel.host.organize()
                                 }
+                            }
+                        }
+                        Group {
+                            title: "Letras"
+                            ToggleRow {
+                                label: "Buscar letras sincronizadas"
+                                desc: "No LRCLIB (gratuito, sem conta). Envia só artista, título e álbum."
+                                key: "LyricsOnline"
+                            }
+                            Row2 {
+                                label: "Letras próprias"
+                                desc: "Arquivo .lrc com o mesmo nome da música, ao lado dela"
                             }
                         }
                         Group {

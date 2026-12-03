@@ -22,7 +22,7 @@ Window {
         id: fakeWallpaper
         property bool desktopVisible: true
         property bool userPausedVideo: false
-        property var configuration: ({"VideoUrl": "file:///home/cambrith/Vídeos/wallpaper_final_1080p_respirando_v2.mp4", "PlaybackRate": 1.0, "Brightness": 0.0, "Saturation": 0.0, "Blur": 0.0, "PauseWhenMaximized": true, "Vignette": true, "VignetteStrength": 0.6, "TimeTint": true, "TintStrength": 1.0, "Rain": false, "RainAmount": 60, "Grain": false, "GrainStrength": 0.06, "ShowClock": true, "ClockPos": "livre", "ClockX": 0.56, "ClockY": 0.1, "ClockSize": 96, "ClockWeight": 200, "ClockSeconds": false, "ClockShowDate": true, "ClockOpacity": 0.92, "Clock12h": false, "ClockGreeting": true, "ClockDateFormat": "completa", "ClockDateCase": "inicial", "ClockColor": "branco", "ClockShadow": true, "ShowPlayer": true, "PlayerStyle": "completo", "PlayerX": 0.03, "PlayerY": 0.7, "PlayerHideWhenIdle": false, "ShowVisualizer": true, "MusicFolder": "file://" + Qt.application.arguments[Qt.application.arguments.length - 1] + "/../musicas", "MusicPlaylist": "", "MusicVolume": 60, "Shuffle": true, "RepeatCount": 3, "AutoplayMusic": false, "AccentColor": "#7fc4ff"})
+        property var configuration: ({"VideoUrl": "file:///home/cambrith/Vídeos/wallpaper_final_1080p_respirando_v2.mp4", "PlaybackRate": 1.0, "Brightness": 0.0, "Saturation": 0.0, "Blur": 0.0, "PauseWhenMaximized": true, "Vignette": true, "VignetteStrength": 0.6, "TimeTint": true, "TintStrength": 1.0, "Rain": false, "RainAmount": 60, "Grain": false, "GrainStrength": 0.06, "ShowClock": true, "ClockPos": "livre", "ClockX": 0.56, "ClockY": 0.1, "ClockSize": 96, "ClockWeight": 200, "ClockSeconds": false, "ClockShowDate": true, "ClockOpacity": 0.92, "Clock12h": false, "ClockGreeting": true, "ClockDateFormat": "completa", "ClockDateCase": "inicial", "ClockColor": "branco", "ClockShadow": true, "ShowPlayer": true, "PlayerStyle": "completo", "PlayerX": 0.03, "PlayerY": 0.7, "PlayerHideWhenIdle": false, "ShowVisualizer": true, "MusicFolder": "file://" + Qt.application.arguments[Qt.application.arguments.length - 1] + "/../musicas", "MusicPlaylist": "", "MusicVolume": 60, "Shuffle": true, "RepeatCount": -1, "AutoplayMusic": false, "Normalize": true, "Crossfade": 0, "SmoothPause": true, "ResumePlayback": true, "LastTrack": "", "LastPos": 0, "CoverColors": true, "ShowLyrics": true, "LyricsOnline": false, "AccentColor": "#7fc4ff"})
         function setConfig(k, v) { configuration[k] = v; }
     }
 
@@ -31,7 +31,8 @@ Window {
         wallpaper: fakeWallpaper
         function fakePlaying() {
             music.name = "Slipknot - Duality";
-            music.url = "file:///home/cambrith/M%C3%BAsicas/Slipknot%20-%20Duality.flac";
+            const t = tracksAll.find(x => x.name.indexOf("Duality") >= 0);
+            if (t) music.url = t.url;
             music.index = 0;
             music.playing = true;
             music.pos = 83;

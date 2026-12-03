@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""capa_ajusta.py <entrada> <saida.jpg>: tira bordas brancas/pretas de scan da capa, deixa quadrada em 480 px."""
+"""capa_ajusta.py <entrada> <saida.jpg>: tira bordas brancas de scan da capa, deixa quadrada em 480 px
+e grava ao lado (<saida>.cor) a cor de destaque tirada da capa, clara o bastante para botões."""
+import colorsys
 import sys
 
 import numpy as np
@@ -36,3 +38,21 @@ w, h = im.size
 s = min(w, h)
 im = im.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s)).resize((480, 480), Image.LANCZOS)
 im.save(sys.argv[2], quality=93)
+
+
+# ---- cor de destaque: o matiz mais presente entre os pixels vivos (saturados e não escuros) ----
+small = np.asarray(im.resize((64, 64), Image.BILINEAR), np.float32) / 255
+hsv = np.array([colorsys.rgb_to_hsv(*px) for px in small.reshape(-1, 3)])
+alive = (hsv[:, 1] > 0.30) & (hsv[:, 2] > 0.28)
+color = ""
+if alive.sum() > 64 * 64 * 0.03:
+    h, sat, val = hsv[alive].T
+    w = sat * val
+    bins = np.bincount((h * 24).astype(int) % 24, weights=w, minlength=24)
+    best = int(np.argmax(bins + 0.5 * (np.roll(bins, 1) + np.roll(bins, -1))))
+    sel = ((h * 24).astype(int) % 24) == best
+    ang = np.angle(np.sum(w[sel] * np.exp(2j * np.pi * h[sel]))) / (2 * np.pi) % 1
+    s_ = float(np.clip(np.average(sat[sel], weights=w[sel]), 0.45, 0.85))
+    r, g_, b = colorsys.hls_to_rgb(ang, 0.70, s_)
+    color = "#%02x%02x%02x" % (round(r * 255), round(g_ * 255), round(b * 255))
+open(sys.argv[2] + ".cor", "w").write(color)

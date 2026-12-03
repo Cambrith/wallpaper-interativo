@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtWebEngine
 import QtQuick.Effects
+import QtQuick.Shapes
 import org.kde.kirigami as Kirigami
 
 Movable {
@@ -18,6 +19,48 @@ Movable {
     readonly property var cfg: host.cfg
     readonly property var t: host.theme
     readonly property var music: host.music
+    // cor do player: tirada da capa quando a opção está ligada (muda com transição suave)
+    property color accent: host.playerAccent
+    Behavior on accent { ColorAnimation { duration: 600; easing.type: Easing.InOutQuad } }
+
+    // letra sincronizada: linha atual pela posição "ao vivo"
+    readonly property bool showLyrics: cfg.ShowLyrics && music.lyrics.length > 0 && !compact
+    property real livePos: music.pos
+    Timer {
+        interval: 200
+        repeat: true
+        running: pw.showLyrics && pw.music.playing && pw.visible && pw.host.wallpaper.desktopVisible
+        onTriggered: pw.livePos = pw.music.pos + (Date.now() - pw.music.posStamp) / 1000
+    }
+    readonly property int lyricIndex: {
+        const L = music.lyrics;
+        let i = -1;
+        for (let k = 0; k < L.length && L[k].t <= livePos + 0.15; k++)
+            i = k;
+        return i;
+    }
+    readonly property string lyricLine: lyricIndex >= 0 ? music.lyrics[lyricIndex].text : ""
+
+    // volume: rolagem do mouse sobre o player; mostra um indicador por um instante
+    property bool volumeOsd: false
+    Timer { id: osdTimer; interval: 1200; onTriggered: pw.volumeOsd = false }
+    function changeVolume(delta) {
+        const v = Math.max(0, Math.min(100, Math.round(cfg.MusicVolume + delta)));
+        host.wallpaper.setConfig("MusicVolume", v);
+        volumeOsd = true;
+        osdTimer.restart();
+    }
+    property int volumeBeforeMute: 60
+    function toggleMute() {
+        if (cfg.MusicVolume > 0) {
+            volumeBeforeMute = cfg.MusicVolume;
+            host.wallpaper.setConfig("MusicVolume", 0);
+        } else {
+            host.wallpaper.setConfig("MusicVolume", volumeBeforeMute || 60);
+        }
+        volumeOsd = true;
+        osdTimer.restart();
+    }
     readonly property bool compact: cfg.PlayerStyle === "compacto"
     readonly property int count: host.playlist.count
     readonly property bool hasTrack: music.name !== ""
@@ -31,6 +74,9 @@ Movable {
         if (pw.music.ready)
             engine.runJavaScript(`window.wp && (${js})`);
     }
+    readonly property string volumeIcon: cfg.MusicVolume === 0 ? "audio-volume-muted-symbolic"
+                                       : (cfg.MusicVolume < 34 ? "audio-volume-low-symbolic"
+                                       : (cfg.MusicVolume < 67 ? "audio-volume-medium-symbolic" : "audio-volume-high-symbolic"))
     function fmt(s) {
         if (!(s > 0)) return "0:00";
         s = Math.floor(s);
@@ -48,6 +94,12 @@ Movable {
         color: pw.t.glass
         border.width: 1
         border.color: pw.t.edge
+
+        WheelHandler {
+            enabled: !pw.host.editMode && !pw.empty
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: event => pw.changeVolume(event.angleDelta.y > 0 ? 5 : (event.angleDelta.y < 0 ? -5 : 0))
+        }
 
         ColumnLayout {
             id: content
@@ -108,7 +160,7 @@ Movable {
                             radius: art.r
                             gradient: Gradient {
                                 orientation: Gradient.Vertical
-                                GradientStop { position: 0; color: Qt.rgba(pw.t.accent.r, pw.t.accent.g, pw.t.accent.b, 0.20) }
+                                GradientStop { position: 0; color: Qt.rgba(pw.accent.r, pw.accent.g, pw.accent.b, 0.20) }
                                 GradientStop { position: 0.8; color: "transparent" }
                             }
                         }
@@ -141,7 +193,7 @@ Movable {
                                 width: parent.width * 0.36
                                 height: width
                                 radius: width / 2
-                                color: Qt.darker(pw.t.accent, 1.7)
+                                color: Qt.darker(pw.accent, 1.7)
                                 Rectangle {
                                     anchors.centerIn: parent
                                     width: parent.width * 0.2
@@ -255,7 +307,7 @@ Movable {
                             width: 13
                             height: 13
                             source: "media-playlist-play-symbolic"
-                            color: pw.host.activeList ? pw.t.accent : pw.t.inkDim
+                            color: pw.host.activeList ? pw.accent : pw.t.inkDim
                             isMask: true
                         }
                         Text {
@@ -300,6 +352,8 @@ Movable {
                     // só entra na cena enquanto toca (parado, não custa nada para desenhar;
                     // o áudio continua funcionando mesmo com a página escondida)
                     visible: pw.music.playing
+                    opacity: (pw.showLyrics && pw.lyricLine !== "") || pw.volumeOsd ? 0.28 : 1
+                    Behavior on opacity { NumberAnimation { duration: 300 } }
                     enabled: false // não pega mouse nem foco
                     backgroundColor: "transparent"
                     url: Qt.resolvedUrl("audio/audio.html")
@@ -329,6 +383,82 @@ Movable {
                     onNavigationRequested: function (request) {
                         if (!request.url.toString().startsWith("file://"))
                             request.reject();
+                    }
+                }
+
+                // letra sincronizada: a linha atual por cima das barras, trocando com fade
+                Item {
+                    id: lyricBox
+                    anchors.fill: parent
+                    visible: pw.showLyrics && pw.hasTrack && !pw.volumeOsd
+                    property string shown: pw.lyricLine
+                    onShownChanged: lyricSwap.restart()
+                    Text {
+                        id: lyricText
+                        anchors.fill: parent
+                        anchors.leftMargin: 4
+                        anchors.rightMargin: 4
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        text: ""
+                        color: pw.t.ink
+                        style: Text.Outline
+                        styleColor: Qt.rgba(0.02, 0.03, 0.06, 0.55)
+                        font.family: pw.t.font
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                    }
+                    SequentialAnimation {
+                        id: lyricSwap
+                        NumberAnimation { target: lyricText; property: "opacity"; to: 0; duration: 140 }
+                        ScriptAction { script: lyricText.text = lyricBox.shown }
+                        NumberAnimation { target: lyricText; property: "opacity"; to: 1; duration: 220 }
+                    }
+                }
+                // volume ao rolar o mouse
+                Item {
+                    anchors.fill: parent
+                    opacity: pw.volumeOsd ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity { NumberAnimation { duration: 160 } }
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 10
+                        Kirigami.Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 16
+                            height: 16
+                            source: pw.volumeIcon
+                            color: pw.t.ink
+                            isMask: true
+                        }
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 180
+                            height: 6
+                            radius: 3
+                            color: Qt.rgba(1, 1, 1, 0.14)
+                            Rectangle {
+                                width: parent.width * pw.cfg.MusicVolume / 100
+                                height: parent.height
+                                radius: parent.radius
+                                color: pw.accent
+                                Behavior on width { NumberAnimation { duration: 90 } }
+                            }
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 34
+                            text: pw.cfg.MusicVolume + "%"
+                            color: pw.t.ink
+                            font.family: pw.t.font
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            font.features: { "tnum": 1 }
+                        }
                     }
                 }
 
@@ -369,7 +499,7 @@ Movable {
                     width: openText.implicitWidth + 26
                     height: 30
                     radius: 15
-                    color: openArea.containsMouse ? Qt.lighter(pw.t.accent, 1.12) : pw.t.accent
+                    color: openArea.containsMouse ? Qt.lighter(pw.accent, 1.12) : pw.accent
                     Text { id: openText; anchors.centerIn: parent; text: "Abrir pasta"; color: "#0b1220"; font.family: pw.t.font; font.pixelSize: 12; font.weight: Font.DemiBold }
                     MouseArea {
                         id: openArea
@@ -403,7 +533,7 @@ Movable {
                             width: pw.music.dur > 0 ? parent.width * Math.min(1, pw.music.pos / pw.music.dur) : 0
                             height: parent.height
                             radius: parent.radius
-                            color: pw.t.accent
+                            color: pw.accent
                         }
                         Rectangle {
                             x: fill.width - width / 2
@@ -424,6 +554,27 @@ Movable {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: mouse => pw.music.command("seek", mouse.x / width)
                     }
+                    // tempo do ponto onde o mouse está
+                    Rectangle {
+                        visible: seekArea.containsMouse && pw.music.dur > 0
+                        x: Math.max(0, Math.min(parent.width - width, seekArea.mouseX - width / 2))
+                        y: -height - 4
+                        width: hoverTime.implicitWidth + 14
+                        height: 20
+                        radius: 10
+                        color: Qt.rgba(0.02, 0.03, 0.06, 0.92)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.12)
+                        Text {
+                            id: hoverTime
+                            anchors.centerIn: parent
+                            text: pw.fmt(pw.music.dur * Math.max(0, Math.min(1, seekArea.mouseX / seekArea.width)))
+                            color: pw.t.ink
+                            font.family: pw.t.font
+                            font.pixelSize: 11
+                            font.features: { "tnum": 1 }
+                        }
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -437,7 +588,15 @@ Movable {
             RowLayout {
                 Layout.alignment: Qt.AlignHCenter
                 visible: !pw.compact && !pw.empty
-                spacing: 14
+                spacing: 8
+                // timer de sono: cada clique muda (15, 30, 45, 60, 90 min, fim da faixa, desligado)
+                IconButton {
+                    icon: "weather-clear-night-symbolic"
+                    size: 32
+                    active: pw.host.sleepMode !== 0
+                    badge: pw.host.sleepMode === 0 ? "" : (pw.host.sleepMode < 0 ? "♪" : String(pw.host.sleepLeft))
+                    onClicked: pw.host.cycleSleep()
+                }
                 IconButton {
                     icon: "media-playlist-shuffle"
                     size: 32
@@ -451,7 +610,7 @@ Movable {
                     width: 52
                     height: 52
                     radius: 26
-                    color: pw.count ? pw.t.accent : Qt.rgba(1, 1, 1, 0.12)
+                    color: pw.count ? pw.accent : Qt.rgba(1, 1, 1, 0.12)
                     scale: playArea.pressed ? 0.92 : (playArea.containsMouse ? 1.06 : 1)
                     Behavior on scale { NumberAnimation { duration: 120 } }
                     Kirigami.Icon {
@@ -485,6 +644,13 @@ Movable {
                         pw.host.wallpaper.setConfig("RepeatCount", steps[(steps.indexOf(count) + 1) % steps.length]);
                     }
                 }
+                // volume: clique silencia; rolar o mouse no player ajusta
+                IconButton {
+                    icon: pw.volumeIcon
+                    size: 32
+                    active: pw.cfg.MusicVolume === 0
+                    onClicked: pw.toggleMute()
+                }
             }
         }
     }
@@ -506,7 +672,7 @@ Movable {
             width: Math.round(ib.size * 0.52)
             height: width
             source: ib.icon
-            color: ib.active ? pw.t.accent : (ma.containsMouse ? pw.t.ink : pw.t.inkDim)
+            color: ib.active ? pw.accent : (ma.containsMouse ? pw.t.ink : pw.t.inkDim)
             isMask: true
         }
         // selo: círculo na cor de destaque com o número centralizado; dá uma "pulada" quando muda
@@ -515,21 +681,38 @@ Movable {
             visible: ib.badge !== ""
             x: parent.width * 0.5 + 1
             y: parent.height * 0.5 - height - 1
-            width: Math.max(height, bdgText.implicitWidth + (ib.badge === "∞" ? 4 : 10))
+            width: ib.badge === "∞" ? 24 : Math.max(height, bdgText.implicitWidth + 10)
             height: 18
             radius: height / 2
-            color: pw.t.accent
+            color: pw.accent
             border.width: 2
             border.color: Qt.rgba(0.04, 0.06, 0.10, 1)
+            // infinito desenhado como curva: fica centralizado e com espessura certa em qualquer tamanho
+            Shape {
+                visible: ib.badge === "∞"
+                anchors.centerIn: parent
+                width: 13
+                height: 7
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeColor: "#0b1220"
+                    strokeWidth: 1.7
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    joinStyle: ShapePath.RoundJoin
+                    PathSvg { path: "M 6.5 3.5 C 5 1, 1 0.6, 1 3.5 C 1 6.4, 5 6, 6.5 3.5 C 8 1, 12 0.6, 12 3.5 C 12 6.4, 8 6, 6.5 3.5 Z" }
+                }
+            }
             Text {
                 id: bdgText
+                visible: ib.badge !== "∞"
                 anchors.fill: parent
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 text: ib.badge
                 color: "#0b1220"
                 font.family: pw.t.font
-                font.pixelSize: ib.badge === "∞" ? 16 : 11
+                font.pixelSize: 11
                 font.weight: Font.Bold
                 font.features: { "tnum": 1 }
             }

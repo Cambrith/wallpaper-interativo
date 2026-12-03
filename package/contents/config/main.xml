@@ -57,6 +57,16 @@
     <!-- repetir a faixa atual: 0 = não, N = N vezes extras, -1 = sem parar -->
     <entry name="RepeatCount" type="Int"><default>0</default></entry>
     <entry name="AutoplayMusic" type="Bool"><default>false</default></entry>
+    <!-- recursos de player moderno -->
+    <entry name="Normalize" type="Bool"><default>true</default></entry>
+    <entry name="Crossfade" type="Int"><default>0</default></entry>
+    <entry name="SmoothPause" type="Bool"><default>true</default></entry>
+    <entry name="ResumePlayback" type="Bool"><default>true</default></entry>
+    <entry name="LastTrack" type="String"><default></default></entry>
+    <entry name="LastPos" type="Double"><default>0</default></entry>
+    <entry name="CoverColors" type="Bool"><default>true</default></entry>
+    <entry name="ShowLyrics" type="Bool"><default>true</default></entry>
+    <entry name="LyricsOnline" type="Bool"><default>false</default></entry>
 
     <!-- Aparência dos controles -->
     <entry name="AccentColor" type="String"><default>#7fc4ff</default></entry>

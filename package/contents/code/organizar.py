@@ -9,9 +9,11 @@ Subcomandos (cada um imprime JSON):
   editar    <arquivo> --artista A --titulo T [--album B] [--playlist NOME] [--raiz PASTA] [--sem-busca]
                                        grava os dados que você digitou, busca a capa e move de playlist
   criar     <pasta> <nome>             cria uma playlist (subpasta)
+  medir     <pasta>                    mede o volume (EBU R128 / LUFS) das faixas novas, para a normalização
+  letras    <pasta>                    busca letras sincronizadas no LRCLIB (só se você ligar a opção)
 
-Fonte das capas: MusicBrainz (busca) + Cover Art Archive. Serviços abertos, sem conta e sem chave.
-Só são enviados o artista, o título e o álbum. Nada mais sai do computador.
+Fonte das capas: MusicBrainz (busca) + Cover Art Archive. Letras (opcional): LRCLIB. Serviços abertos,
+sem conta e sem chave. Só são enviados o artista, o título, o álbum e a duração. Nada mais sai do computador.
 
 - Antes de alterar um arquivo, guarda uma cópia em <pasta>/.originais/.
 - FLAC, MP3 e M4A recebem a capa embutida. OGG, OPUS, WEBM e WAV não aceitam capa embutida
@@ -246,13 +248,17 @@ def cmd_listar(folder):
         key = str(p)
         c = cache.get(key)
         if not (c and c.get("v") == 2 and c.get("mt") == st.st_mtime_ns and c.get("sz") == st.st_size):
+            old = c or {}
             c = {"v": 2, "mt": st.st_mtime_ns, "sz": st.st_size, **probe(p)}
+            if old.get("sz") == st.st_size and "lufs" in old:   # só as tags mudaram: o áudio é o mesmo
+                c["lufs"] = old["lufs"]
         fresh[key] = c
         t = c["tags"]
         rel = p.relative_to(folder).parts
         sidecar = (p.parent / ".capas" / (p.stem + ".jpg")).exists()
         title, artist, album = t.get("title", ""), t.get("artist", ""), t.get("album", "")
         out.append({
+            "lufs": c.get("lufs"),
             "path": key, "list": rel[0] if len(rel) > 1 else "", "name": p.stem,
             "title": title, "artist": artist, "album": album, "year": str(t.get("date", ""))[:4],
             "cover": bool(c["pic"] or sidecar),
@@ -263,6 +269,68 @@ def cmd_listar(folder):
     CACHE.write_text(json.dumps(fresh))
     pastas = sorted(d.name for d in folder.iterdir() if d.is_dir() and not d.name.startswith("."))
     print(json.dumps({"faixas": out, "playlists": pastas}, ensure_ascii=False))
+
+
+# ---------- medir volume (normalização) ----------
+def loudness(path, tags):
+    """volume integrado em LUFS. Usa ReplayGain se o arquivo já tiver (referência -18 LUFS)."""
+    rg = tags.get("replaygain_track_gain")
+    if rg:
+        m = re.match(r"\s*([-+]?\d+(?:\.\d+)?)", rg)
+        if m:
+            return round(-18.0 - float(m.group(1)), 2)
+    r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-vn", "-sn", "-i", str(path),
+                        "-af", "ebur128=framelog=quiet", "-f", "null", "-"], capture_output=True, text=True)
+    m = re.findall(r"I:\s+(-?\d+(?:\.\d+)?) LUFS", r.stderr)
+    return float(m[-1]) if m else None
+
+
+def cmd_medir(folder):
+    try:
+        cache = json.loads(CACHE.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    done = 0
+    for p in audio_files(folder):
+        c = cache.get(str(p))
+        if not c or "lufs" in c:
+            continue
+        c["lufs"] = loudness(p, c.get("tags", {}))
+        done += 1
+        CACHE.write_text(json.dumps(cache))    # grava a cada faixa: dá para interromper sem perder
+    print(json.dumps({"ok": True, "medidas": done}, ensure_ascii=False))
+
+
+# ---------- letras sincronizadas (LRCLIB, opcional) ----------
+def cmd_letras(folder):
+    try:
+        cache = json.loads(CACHE.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    found = 0
+    for p in audio_files(folder):
+        lrc_dir = p.parent / ".letras"
+        target = lrc_dir / (p.stem + ".lrc")
+        if target.exists() or p.with_suffix(".lrc").exists():
+            continue
+        c = cache.get(str(p)) or {"tags": probe(p)["tags"]}
+        t = c.get("tags", {})
+        artist, title = t.get("artist", ""), t.get("title", "")
+        if not (artist and title):
+            continue
+        q = {"artist_name": artist, "track_name": title}
+        if t.get("album"):
+            q["album_name"] = t["album"]
+        try:
+            r = get("https://lrclib.net/api/search?" + urllib.parse.urlencode(q))
+        except (urllib.error.URLError, OSError):
+            continue
+        synced = [x for x in (r or []) if x.get("syncedLyrics")]
+        if synced:
+            lrc_dir.mkdir(exist_ok=True)
+            target.write_text(synced[0]["syncedLyrics"])
+            found += 1
+    print(json.dumps({"ok": True, "letras": found}, ensure_ascii=False))
 
 
 # ---------- criar playlist ----------
@@ -394,6 +462,8 @@ def main():
         sp.add_argument("pasta")
         if n == "organizar":
             sp.add_argument("--forcar", action="store_true")
+    for n in ("medir", "letras"):
+        sub.add_parser(n).add_argument("pasta")
     sp = sub.add_parser("criar")
     sp.add_argument("pasta")
     sp.add_argument("nome")
@@ -411,6 +481,10 @@ def main():
             cmd_listar(Path(a.pasta).expanduser())
         elif a.cmd == "organizar":
             cmd_organizar(Path(a.pasta).expanduser(), a.forcar)
+        elif a.cmd == "medir":
+            cmd_medir(Path(a.pasta).expanduser())
+        elif a.cmd == "letras":
+            cmd_letras(Path(a.pasta).expanduser())
         elif a.cmd == "criar":
             cmd_criar(Path(a.pasta).expanduser(), a.nome)
         else:

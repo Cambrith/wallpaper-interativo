@@ -1,6 +1,6 @@
 #!/bin/sh
 # capa.sh <arquivo de áudio> <saída.jpg>
-# Lê a capa da música e imprime as tags (título, artista, álbum, ano) em JSON. Tudo local.
+# Lê a capa da música, a cor de destaque dela e a letra sincronizada, e imprime as tags em JSON. Tudo local.
 # Ordem: <pasta>/.capas/<nome>.jpg (gravada pelo organizador) > capa embutida no arquivo >
 # imagem com o mesmo nome ao lado da música. O cache é refeito quando a música muda.
 f="$1"
@@ -12,7 +12,7 @@ stem="${base%.*}"
 side="$dir/.capas/$stem.jpg"
 
 if [ ! -s "$o" ] || [ "$f" -nt "$o" ] || { [ -f "$side" ] && [ "$side" -nt "$o" ]; }; then
-    rm -f "$o"
+    rm -f "$o" "$o.cor"
     here="$(dirname "$0")"
     src="$o.src.jpg"
     if [ -f "$side" ]; then
@@ -35,4 +35,6 @@ if [ ! -s "$o" ] || [ "$f" -nt "$o" ] || { [ -f "$side" ] && [ "$side" -nt "$o" 
     fi
 fi
 [ -s "$o" ] && echo "CAPA:$o?$(stat -c %Y "$o")"
+[ -s "$o.cor" ] && echo "COR:$(cat "$o.cor")"
+echo "LETRA:$(python3 -I "$(dirname "$0")/letra.py" "$f" 2>/dev/null || echo '""')"
 ffprobe -v error -show_entries format_tags=title,artist,album,date -of json "$f"
