@@ -337,43 +337,27 @@ const viz = {
       this.disp[i] = Math.min(1, (0.16 * l + 0.68 * c + 0.16 * rr) * k);
     }
 
-    // ponto da música: a parte já tocada fica na cor de destaque
-    const dur = el.duration;
-    const frac = this.preview !== null ? this.preview : (isFinite(dur) && dur > 0 ? el.currentTime / dur : 0);
-    const splitX = frac * W;
+    // todas as barras na mesma cor (a cor de destaque), em degradê de baixo para cima
     const accent = "#" + String(state.settings.accent).replace("#", "").slice(-6);
     const floor = 2 * r;
     const rad = Math.min(bw / 2, 2 * r);
-
-    const played = g.createLinearGradient(0, H, 0, 0);
-    played.addColorStop(0, accent + "b3");
-    played.addColorStop(1, accent);
-    const rest = g.createLinearGradient(0, H, 0, 0);
-    rest.addColorStop(0, "rgba(238,243,251,0.16)");
-    rest.addColorStop(1, "rgba(238,243,251,0.34)");
-
-    const path = (from, to) => {
-      g.beginPath();
-      for (let i = from; i < to; i++) {
-        const h = Math.max(floor, Math.pow(this.disp[i], 1.45) * H);
-        g.roundRect(i * (bw + gap), H - h, bw, h, [rad, rad, 0, 0]);
-      }
-    };
-    const cut = Math.max(0, Math.min(bars, Math.round(splitX / (bw + gap))));
-    // brilho suave atrás da parte tocada
+    const fill = g.createLinearGradient(0, H, 0, 0);
+    fill.addColorStop(0, accent + "99");
+    fill.addColorStop(1, accent);
+    g.beginPath();
+    for (let i = 0; i < bars; i++) {
+      const h = Math.max(floor, Math.pow(this.disp[i], 1.45) * H);
+      g.roundRect(i * (bw + gap), H - h, bw, h, [rad, rad, 0, 0]);
+    }
+    // brilho suave atrás das barras
     g.save();
     g.shadowColor = accent;
-    g.shadowBlur = 10 * r;
-    g.globalAlpha = 0.35;
-    g.fillStyle = played;
-    path(0, cut);
+    g.shadowBlur = 9 * r;
+    g.globalAlpha = 0.3;
+    g.fillStyle = fill;
     g.fill();
     g.restore();
-    g.fillStyle = played;
-    path(0, cut);
-    g.fill();
-    g.fillStyle = rest;
-    path(cut, bars);
+    g.fillStyle = fill;
     g.fill();
     return moving;
   },

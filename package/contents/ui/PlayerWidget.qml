@@ -349,7 +349,7 @@ Movable {
             }
 
             // ----- barras ao vivo em pé sobre a linha do tempo -----
-            // A parte já tocada das barras fica na cor de destaque; arraste em qualquer ponto para mudar o tempo.
+            // Arraste em qualquer ponto das barras ou da linha para mudar o tempo.
             Item {
                 id: stage
                 Layout.fillWidth: true
@@ -657,7 +657,7 @@ Movable {
             // ----- tempos -----
             RowLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: -6
+                Layout.topMargin: 2
                 visible: !pw.compact && !pw.empty
                 Text {
                     text: pw.fmt(scrub.dragging ? scrub.frac * pw.music.dur : pw.livePos)

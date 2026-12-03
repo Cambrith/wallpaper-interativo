@@ -183,7 +183,6 @@ Item {
     // ---------- recursos de player moderno ----------
     // cor do player: a da capa (se ligado) ou a cor de destaque escolhida
     readonly property color playerAccent: cfg.CoverColors && music.coverColor !== "" ? music.coverColor : theme.accent
-    onPlayerAccentChanged: Qt.callLater(sendSettings)
 
     // medição de volume (normalização) e letras online rodam em segundo plano depois da varredura
     property bool measuring: false
@@ -299,7 +298,7 @@ Item {
             smoothPause: cfg.SmoothPause,
             autoplay: cfg.AutoplayMusic,
             visualizer: cfg.ShowVisualizer && cfg.ShowPlayer,
-            accent: String(playerAccent),
+            accent: String(theme.accent),     // barras sempre na cor de destaque escolhida
             visible: wallpaper.desktopVisible
         })})`);
     }
