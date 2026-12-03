@@ -509,26 +509,29 @@ Movable {
             color: ib.active ? pw.t.accent : (ma.containsMouse ? pw.t.ink : pw.t.inkDim)
             isMask: true
         }
-        // selo: círculo na cor de destaque com o número; dá uma "pulada" quando muda
+        // selo: círculo na cor de destaque com o número centralizado; dá uma "pulada" quando muda
         Rectangle {
             id: bdg
             visible: ib.badge !== ""
-            x: parent.width * 0.5 + 2
-            y: parent.height * 0.5 - height - 2
-            width: Math.max(height, bdgText.implicitWidth + 8)
-            height: 15
+            x: parent.width * 0.5 + 1
+            y: parent.height * 0.5 - height - 1
+            width: Math.max(height, bdgText.implicitWidth + (ib.badge === "∞" ? 4 : 10))
+            height: 18
             radius: height / 2
             color: pw.t.accent
             border.width: 2
             border.color: Qt.rgba(0.04, 0.06, 0.10, 1)
             Text {
                 id: bdgText
-                anchors.centerIn: parent
+                anchors.fill: parent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
                 text: ib.badge
                 color: "#0b1220"
                 font.family: pw.t.font
-                font.pixelSize: ib.badge === "∞" ? 11 : 9
+                font.pixelSize: ib.badge === "∞" ? 16 : 11
                 font.weight: Font.Bold
+                font.features: { "tnum": 1 }
             }
             SequentialAnimation {
                 id: pop
