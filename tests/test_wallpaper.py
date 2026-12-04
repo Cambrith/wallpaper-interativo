@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Testes automatizados para organizar.py, sistema.py e mpris.py."""
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+from gi.repository import Gio, GLib
+
+CODE_DIR = Path(__file__).resolve().parent.parent / "package" / "contents" / "code"
+
+
+def load_mod(name):
+    spec = importlib.util.spec_from_file_location(name, CODE_DIR / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+organizar = load_mod("organizar")
+sistema = load_mod("sistema")
+mpris = load_mod("mpris")
+
+
+class TestOrganizar(unittest.TestCase):
+    def test_clean_and_candidates(self):
+        self.assertEqual(organizar.clean("In The End [Official HD Music Video] - Linkin Park"), "In The End - Linkin Park")
+        pairs = organizar.candidates(Path("In The End [Official Video] - Linkin Park.flac"), {"artist": "Linkin Park"})
+        self.assertEqual(pairs, [("Linkin Park", "In The End")])
+
+    def test_cmd_criar_e_editar_move_capas_e_letras(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            organizar.cmd_criar(root, "Foco: Estudos?")
+            dest = root / "Foco Estudos"
+            self.assertTrue(dest.is_dir())
+
+            # arquivo FLAC mínimo válido ou mock de write_file
+            track = root / "Teste - Musica.mp3"
+            track.write_bytes(b"\x00" * 2048)
+            (root / ".capas").mkdir()
+            (root / ".capas" / "Teste - Musica.jpg").write_bytes(b"jpg")
+            (root / ".letras").mkdir()
+            (root / ".letras" / "Teste - Musica.lrc").write_text("[00:01.00]Oi")
+            (root / "Teste - Musica.lrc").write_text("[00:01.00]Oi")
+
+            orig_write = organizar.write_file
+            try:
+                organizar.write_file = lambda *a, **kw: None
+                args = SimpleNamespace(
+                    arquivo=str(track),
+                    artista="Artista",
+                    titulo="Musica",
+                    album="Album",
+                    playlist="Foco Estudos",
+                    raiz=str(root),
+                    sem_busca=True,
+                )
+                organizar.cmd_editar(args)
+            finally:
+                organizar.write_file = orig_write
+
+            self.assertFalse(track.exists())
+            self.assertTrue((dest / "Teste - Musica.mp3").exists())
+            self.assertTrue((dest / ".capas" / "Teste - Musica.jpg").exists())
+            self.assertTrue((dest / ".letras" / "Teste - Musica.lrc").exists())
+            self.assertTrue((dest / "Teste - Musica.lrc").exists())
+
+
+class TestSistema(unittest.TestCase):
+    def test_stats_schema_and_bounds(self):
+        res = sistema.cmd_stats()
+        self.assertTrue(res["ok"])
+        self.assertIsInstance(res["cpu"], int)
+        self.assertIsInstance(res["ram"], int)
+        self.assertGreaterEqual(res["cpu"], 0)
+        self.assertLessEqual(res["cpu"], 100)
+        self.assertGreaterEqual(res["ram"], 0)
+        self.assertLessEqual(res["ram"], 100)
+        self.assertIsInstance(res["ram_used_gb"], float)
+        self.assertIsInstance(res["ram_total_gb"], float)
+        self.assertGreater(res["ram_total_gb"], 0)
+        self.assertIsInstance(res["swap"], int)
+        self.assertGreaterEqual(res["swap"], 0)
+        self.assertLessEqual(res["swap"], 100)
+        self.assertIsInstance(res["swap_used_gb"], float)
+        self.assertIsInstance(res["swap_total_gb"], float)
+        self.assertIsInstance(res["swap_zram"], bool)
+        self.assertTrue(res["cpu_ghz"] is None or isinstance(res["cpu_ghz"], float))
+        self.assertIsInstance(res["disk"], int)
+        self.assertGreaterEqual(res["disk"], 0)
+        self.assertLessEqual(res["disk"], 100)
+        self.assertIsInstance(res["disk_free_gb"], int)
+        self.assertIsInstance(res["uptime_sec"], int)
+        self.assertGreater(res["uptime_sec"], 0)
+        self.assertIsInstance(res["net_rx_bps"], int)
+        self.assertIsInstance(res["net_tx_bps"], int)
+        self.assertGreaterEqual(res["net_rx_bps"], 0)
+        self.assertGreaterEqual(res["net_tx_bps"], 0)
+        self.assertIsInstance(res["net_name"], str)
+        self.assertIn(res["net_type"], ("", "wifi", "ethernet"))
+        self.assertIsInstance(res["bat_status"], str)
+        self.assertTrue(res["bat"] is None or (0 <= res["bat"] <= 100))
+
+    def test_wmo_mapping_and_clima_cache(self):
+        self.assertEqual(sistema.wmo_desc(0), "Céu limpo")
+        self.assertEqual(sistema.wmo_desc(95), "Tempestade")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "clima.json"
+            calls = []
+
+            def fake_fetch(url):
+                calls.append(url)
+                if "geocoding-api" in url:
+                    return {"results": [{"name": "Campinas", "latitude": -22.9, "longitude": -47.0}]}
+                return {"current": {"temperature_2m": 24.4, "weather_code": 2}}
+
+            r1 = sistema.cmd_clima("Campinas", cache_path=cache, fetch_fn=fake_fetch)
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["temp"], 24)
+            self.assertEqual(r1["desc"], "Parcialmente nublado")
+            self.assertEqual(len(calls), 2)
+
+            # segunda chamada usa cache
+            r2 = sistema.cmd_clima("campinas", cache_path=cache, fetch_fn=fake_fetch)
+            self.assertTrue(r2.get("cache"))
+            self.assertEqual(len(calls), 2)
+
+
+class TestMprisIntegration(unittest.TestCase):
+    def test_mpris_bridge_dbus_and_shutdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "mpris.json"
+            bus_name = f"org.mpris.MediaPlayer2.cambrith_test_{int(time.time() * 1000)}"
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-I",
+                    str(CODE_DIR / "mpris.py"),
+                    "--daemon",
+                    "--state-file",
+                    str(state_file),
+                    "--idle-timeout",
+                    "15",
+                    "--bus-name",
+                    bus_name,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                for _ in range(40):
+                    if state_file.exists():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(state_file.exists(), "mpris.json não foi criado")
+                info = json.loads(state_file.read_text())
+                port, token = info["port"], info["token"]
+
+                # 403 sem token
+                req_no_auth = urllib.request.Request(f"http://127.0.0.1:{port}/health")
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_no_auth, timeout=2)
+                self.assertEqual(ctx.exception.code, 403)
+
+                # envia estado
+                state_payload = json.dumps(
+                    {
+                        "playing": True,
+                        "url": "file:///tmp/in_the_end.flac",
+                        "title": "In The End",
+                        "artist": "Linkin Park",
+                        "album": "Hybrid Theory",
+                        "pos": 42.0,
+                        "dur": 216.0,
+                        "volume": 0.6,
+                        "shuffle": True,
+                        "repeatCount": 0,
+                        "canGoNext": True,
+                        "canGoPrev": True,
+                    }
+                ).encode("utf-8")
+                req_state = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/state",
+                    data=state_payload,
+                    method="POST",
+                    headers={"X-Token": token, "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req_state, timeout=2) as r:
+                    self.assertTrue(json.loads(r.read())["ok"])
+
+                # lê propriedades via D-Bus
+                bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                proxy = Gio.DBusProxy.new_sync(
+                    bus,
+                    Gio.DBusProxyFlags.NONE,
+                    None,
+                    bus_name,
+                    "/org/mpris/MediaPlayer2",
+                    "org.mpris.MediaPlayer2.Player",
+                    None,
+                )
+                status = proxy.get_cached_property("PlaybackStatus")
+                self.assertIsNotNone(status)
+                self.assertEqual(status.unpack(), "Playing")
+                meta = proxy.get_cached_property("Metadata").unpack()
+                self.assertEqual(meta["xesam:title"], "In The End")
+                self.assertEqual(meta["xesam:artist"], ["Linkin Park"])
+
+                # inicia long-poll em outra thread e dispara PlayPause pelo D-Bus
+                poll_res = {}
+
+                def do_poll():
+                    req_poll = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/poll",
+                        headers={"X-Token": token},
+                    )
+                    with urllib.request.urlopen(req_poll, timeout=5) as r:
+                        poll_res.update(json.loads(r.read()))
+
+                t = threading.Thread(target=do_poll, daemon=True)
+                t.start()
+                time.sleep(0.15)
+                proxy.call_sync("PlayPause", None, Gio.DBusCallFlags.NONE, 2000, None)
+                t.join(timeout=3)
+                self.assertTrue(poll_res.get("ok"))
+                self.assertEqual(poll_res.get("commands"), [{"cmd": "toggle", "arg": None}])
+
+                # encerra limpo
+                req_stop = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/shutdown",
+                    data=b"{}",
+                    method="POST",
+                    headers={"X-Token": token, "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req_stop, timeout=2) as r:
+                    self.assertTrue(json.loads(r.read())["ok"])
+                rc = proc.wait(timeout=3)
+                self.assertEqual(rc, 0)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

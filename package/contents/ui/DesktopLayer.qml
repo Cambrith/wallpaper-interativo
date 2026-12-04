@@ -18,6 +18,9 @@ Item {
 
     // modo "Organizar": widgets mostram contorno e podem ser arrastados sem segurar
     property bool editMode: false
+    // modo "Foco": escurece levemente a tela e esconde controles desnecessários
+    property bool focusMode: false
+    function toggleFocus() { focusMode = !focusMode; }
 
     // linhas-guia exibidas enquanto um widget é arrastado (-1 = escondida)
     property real guideV: -1
@@ -46,9 +49,76 @@ Item {
     readonly property int safeBottom: 84
     readonly property int safeSide: 40
 
+    // ---------- Pomodoro ----------
+    property string pomoPhase: "focus"   // "focus", "short", "long"
+    property bool pomoRunning: false
+    property int pomoCompleted: 0
+    property string pomoNotice: ""
+    property int pomoTotalSeconds: 1500
+    property int pomoSecondsLeft: 1500
+
+    function pomoPhaseDuration(phase) {
+        if (phase === "short") return Math.max(1, Number(cfg.PomodoroShortMin) || 5) * 60;
+        if (phase === "long") return Math.max(1, Number(cfg.PomodoroLongMin) || 15) * 60;
+        return Math.max(1, Number(cfg.PomodoroFocusMin) || 25) * 60;
+    }
+    function pomoApplyConfig() {
+        if (!pomoRunning) {
+            pomoTotalSeconds = pomoPhaseDuration(pomoPhase);
+            pomoSecondsLeft = pomoTotalSeconds;
+        }
+    }
+    function pomoSetPhase(phase, notice) {
+        pomoPhase = phase;
+        pomoTotalSeconds = pomoPhaseDuration(phase);
+        pomoSecondsLeft = pomoTotalSeconds;
+        pomoNotice = notice || "";
+    }
+    function pomoToggle() {
+        pomoNotice = "";
+        pomoRunning = !pomoRunning;
+    }
+    function pomoReset() {
+        pomoRunning = false;
+        pomoSetPhase(pomoPhase, "");
+    }
+    function pomoSkip() {
+        pomoRunning = false;
+        if (pomoPhase === "focus") {
+            const nextP = ((pomoCompleted % 4) === 3) ? "long" : "short";
+            pomoSetPhase(nextP, "");
+        } else {
+            pomoSetPhase("focus", "");
+        }
+    }
+    function pomoFmt(secs) {
+        const s = Math.max(0, Math.floor(secs));
+        return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+    }
+    Timer {
+        id: pomoTimer
+        interval: 1000
+        repeat: true
+        running: layer.pomoRunning
+        onTriggered: {
+            if (layer.pomoSecondsLeft > 1) {
+                layer.pomoSecondsLeft -= 1;
+                return;
+            }
+            layer.pomoRunning = false;
+            layer.pomoSecondsLeft = 0;
+            layer.music.command("chime");
+            if (layer.pomoPhase === "focus") {
+                layer.pomoCompleted = layer.pomoCompleted + 1;
+                const nextP = (layer.pomoCompleted % 4 === 0) ? "long" : "short";
+                layer.pomoSetPhase(nextP, nextP === "long" ? "Foco concluído · pausa longa pronta" : "Foco concluído · pausa curta pronta");
+            } else {
+                layer.pomoSetPhase("focus", "Pausa concluída · pronto para focar");
+            }
+        }
+    }
+
     // ---------- playlists: cada subpasta da pasta de músicas é uma playlist ----------
-    // "Todas" toca tudo (arquivos soltos + todas as subpastas). O varredor (find) lê no máximo
-    // um nível de subpastas e ignora pastas ocultas (.originais, .capas).
     readonly property var audioFilters: ["*.mp3", "*.ogg", "*.opus", "*.flac", "*.m4a", "*.aac", "*.wav", "*.webm"]
     property var tracksAll: []          // [{ url, name, list }]
     property var playlistInfo: []       // [{ name, count }] só das subpastas
@@ -121,28 +191,39 @@ Item {
         });
     }
 
-    // executa uma ordem do organizador (python local) e devolve o JSON da última linha
+    // executa um script Python local e entrega o JSON da última linha para todos os chamadores pendentes
     property var toolCallbacks: ({})
     readonly property string toolScript: decodeURIComponent(Qt.resolvedUrl("../code/organizar.py").toString().replace("file://", ""))
-    function runTool(args, callback) {
-        const cmd = ["python3", "-I", toolScript].concat(args).map(shellQuote).join(" ");
-        toolCallbacks[cmd] = callback;
-        toolExec.connectSource(cmd);
+    readonly property string sistemaScript: decodeURIComponent(Qt.resolvedUrl("../code/sistema.py").toString().replace("file://", ""))
+    readonly property string mprisScript: decodeURIComponent(Qt.resolvedUrl("../code/mpris.py").toString().replace("file://", ""))
+
+    function runScript(scriptPath, args, callback) {
+        const cmd = ["python3", "-I", scriptPath].concat(args).map(shellQuote).join(" ");
+        const first = !toolCallbacks[cmd];
+        if (first)
+            toolCallbacks[cmd] = [];
+        if (callback)
+            toolCallbacks[cmd].push(callback);
+        if (first)
+            toolExec.connectSource(cmd);
     }
+    function runTool(args, callback) {
+        runScript(toolScript, args, callback);
+    }
+
     P5Support.DataSource {
         id: toolExec
         engine: "executable"
         connectedSources: []
         onNewData: (source, data) => {
             disconnectSource(source);
-            const cb = layer.toolCallbacks[source];
+            const cbs = layer.toolCallbacks[source] || [];
             delete layer.toolCallbacks[source];
-            if (!cb)
-                return;
             const lines = String(data["stdout"] || "").trim().split("\n");
             let r = null;
             try { r = JSON.parse(lines[lines.length - 1]); } catch (e) {}
-            cb(r);
+            for (const cb of cbs)
+                cb(r);
         }
     }
     property var tracksByUrl: ({})
@@ -180,11 +261,133 @@ Item {
         });
     }
 
+    // ---------- status do sistema e clima ----------
+    property string systemLine: ""
+    property string weatherLine: ""
+    property string weatherStatus: ""
+
+    function fmtSpeed(bps) {
+        const b = Math.max(0, Number(bps) || 0);
+        if (b >= 1048576) return (b / 1048576).toFixed(1).replace(".", ",") + " MB/s";
+        return Math.round(b / 1024) + " KB/s";
+    }
+    function fmtUptime(sec) {
+        const s = Math.max(0, Math.floor(Number(sec) || 0));
+        const d = Math.floor(s / 86400);
+        const h = Math.floor((s % 86400) / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        if (d > 0) return `${d}d ${h}h`;
+        if (h > 0) return `${h}h ${m}m`;
+        return `${m}m`;
+    }
+    function fmtGb(val) {
+        return Number(val || 0).toFixed(1).replace(".", ",");
+    }
+
+    readonly property QtObject stats: QtObject {
+        property bool ready: false
+        property int cpu: 0
+        property var cpuGhz: null
+        property var cpuTemp: null
+        property int ram: 0
+        property real ramUsedGb: 0
+        property real ramTotalGb: 0
+        property int swap: 0
+        property real swapUsedGb: 0
+        property real swapTotalGb: 0
+        property bool swapZram: false
+        property int disk: 0
+        property int diskFreeGb: 0
+        property var diskTemp: null
+        property int netRxBps: 0
+        property int netTxBps: 0
+        property string netName: ""
+        property string netType: ""
+        property int uptimeSec: 0
+        property string uptimeText: ""
+        property string rxText: "0 KB/s"
+        property string txText: "0 KB/s"
+        property var bat: null
+        property string batStatus: ""
+    }
+
+    function fetchStats() {
+        runScript(sistemaScript, ["stats"], r => {
+            if (!r || !r.ok) return;
+            stats.ready = true;
+            stats.cpu = r.cpu ?? 0;
+            stats.cpuGhz = (typeof r.cpu_ghz === "number") ? r.cpu_ghz : null;
+            stats.cpuTemp = r.cpu_temp !== undefined ? r.cpu_temp : null;
+            stats.ram = r.ram ?? 0;
+            stats.ramUsedGb = r.ram_used_gb ?? 0;
+            stats.ramTotalGb = r.ram_total_gb ?? 0;
+            stats.swap = r.swap ?? 0;
+            stats.swapUsedGb = r.swap_used_gb ?? 0;
+            stats.swapTotalGb = r.swap_total_gb ?? 0;
+            stats.swapZram = !!r.swap_zram;
+            stats.disk = r.disk ?? 0;
+            stats.diskFreeGb = r.disk_free_gb ?? 0;
+            stats.diskTemp = r.disk_temp !== undefined ? r.disk_temp : null;
+            stats.netRxBps = r.net_rx_bps ?? 0;
+            stats.netTxBps = r.net_tx_bps ?? 0;
+            stats.netName = r.net_name || "";
+            stats.netType = r.net_type || "";
+            stats.uptimeSec = r.uptime_sec ?? 0;
+            stats.uptimeText = fmtUptime(stats.uptimeSec);
+            stats.rxText = fmtSpeed(stats.netRxBps);
+            stats.txText = fmtSpeed(stats.netTxBps);
+            stats.bat = (typeof r.bat === "number") ? r.bat : null;
+            stats.batStatus = r.bat_status || "";
+
+            const parts = [`CPU ${stats.cpu}%`, `RAM ${stats.ram}%`];
+            if (typeof stats.bat === "number" && stats.batStatus === "Discharging")
+                parts.push(`Bat ${stats.bat}%`);
+            layer.systemLine = parts.join(" · ");
+        });
+    }
+    Timer {
+        id: statsTimer
+        interval: Math.max(2, Number(layer.cfg.StatsInterval) || 3) * 1000
+        repeat: true
+        triggeredOnStart: true
+        running: (!!layer.cfg.ShowStats || (!!layer.cfg.ShowClock && !!layer.cfg.ClockShowSystem)) && !!layer.wallpaper.desktopVisible && !layer.wallpaper.isPreview
+        onTriggered: layer.fetchStats()
+    }
+
+    function refreshWeather(force) {
+        const city = String(cfg.WeatherCity || "").trim();
+        if (!cfg.ClockShowWeather || !city) {
+            weatherLine = "";
+            weatherStatus = cfg.ClockShowWeather ? "Informe uma cidade acima" : "";
+            return;
+        }
+        weatherStatus = "Atualizando…";
+        const args = force ? ["clima", city, "--forcar"] : ["clima", city];
+        runScript(sistemaScript, args, r => {
+            if (r && r.ok) {
+                layer.weatherLine = `${r.temp}°C · ${r.desc}`;
+                layer.weatherStatus = `${r.cidade || city} · ${layer.weatherLine}${r.stale ? " (cache)" : ""}`;
+            } else {
+                layer.weatherStatus = (r && r.erro) || "Não foi possível obter o clima";
+            }
+        });
+    }
+    Timer {
+        id: weatherTimer
+        interval: 1800000
+        repeat: true
+        running: !!layer.cfg.ShowClock && !!layer.cfg.ClockShowWeather && String(layer.cfg.WeatherCity || "").trim() !== "" && !layer.wallpaper.isPreview
+        onTriggered: layer.refreshWeather(false)
+    }
+    Timer {
+        id: weatherDebounce
+        interval: 900
+        onTriggered: layer.refreshWeather(false)
+    }
+
     // ---------- recursos de player moderno ----------
-    // cor do player: a da capa (se ligado) ou a cor de destaque escolhida
     readonly property color playerAccent: cfg.CoverColors && music.coverColor !== "" ? music.coverColor : theme.accent
 
-    // medição de volume (normalização) e letras online rodam em segundo plano depois da varredura
     property bool measuring: false
     property int lyricsCheckedFor: -1
     function afterScan(list) {
@@ -200,7 +403,6 @@ Item {
         }
     }
 
-    // LRC -> [{ t, text }], ordenado; ignora linhas sem marca de tempo
     function parseLrc(text) {
         const out = [];
         for (const line of String(text || "").split(/\r?\n/)) {
@@ -231,7 +433,7 @@ Item {
     // timer de sono: 0 = desligado, -1 = no fim da faixa, N = minutos
     property int sleepMode: 0
     property real sleepEnd: 0
-    property int sleepLeft: 0          // minutos que faltam (para o selo)
+    property int sleepLeft: 0
     function cycleSleep() {
         const steps = [0, 15, 30, 45, 60, 90, -1];
         setSleep(steps[(steps.indexOf(sleepMode) + 1) % steps.length]);
@@ -246,7 +448,7 @@ Item {
         const ms = sleepEnd - Date.now();
         sleepLeft = Math.max(1, Math.ceil(ms / 60000));
         if (ms <= 12000) {
-            music.command("sleepFade", 12);   // abaixa o volume devagar por 12 s e pausa
+            music.command("sleepFade", 12);
             sleepMode = 0;
             sleepLeft = 0;
         }
@@ -258,16 +460,34 @@ Item {
             sleepMode = 0;
         }
         saveResume();
+        pushMprisState();
     }
 
-    // passa para a próxima playlist (Todas -> A -> B -> ... -> Todas)
+    // fila "Tocar a seguir"
+    function trackPayload(url) {
+        const t = tracksByUrl[url];
+        if (!t) return null;
+        return { url: t.url, name: t.name, lufs: typeof t.lufs === "number" ? t.lufs : null };
+    }
+    function enqueueNext(url) {
+        const p = trackPayload(url);
+        if (p) music.command("enqueueNext", p);
+    }
+    function enqueueEnd(url) {
+        const p = trackPayload(url);
+        if (p) music.command("enqueueEnd", p);
+    }
+    function removeQueue(idx) { music.command("removeQueue", idx); }
+    function moveQueue(from, to) { music.command("moveQueue", { from: from, to: to }); }
+    function clearQueue() { music.command("clearQueue"); }
+    function playQueueIndex(idx) { music.command("playQueueIndex", idx); }
+
     function nextPlaylist() {
         const all = [""].concat(playlistNames);
         wallpaper.setConfig("MusicPlaylist", all[(all.indexOf(activeList) + 1) % all.length]);
     }
 
     function trackInfo(name) {
-        // "Artista - Música" vira título + artista
         const i = name.indexOf(" - ");
         return i > 0 ? { title: name.slice(i + 3), artist: name.slice(0, i) } : { title: name, artist: "" };
     }
@@ -280,12 +500,19 @@ Item {
             list.push({ url: t.fileUrl, name: t.fileBaseName, lufs: full && typeof full.lufs === "number" ? full.lufs : null });
         }
         player.run(`wp.setPlaylist(${JSON.stringify(list)})`);
-        // retomar de onde parou (uma vez, quando a lista chega)
         if (!resumeDone && music.ready && list.length) {
             resumeDone = true;
             if (cfg.ResumePlayback && cfg.LastTrack && !cfg.AutoplayMusic)
                 music.command("cue", { url: cfg.LastTrack, pos: cfg.LastPos });
         }
+    }
+
+    function parsedEqBands() {
+        const parts = String(cfg.EqBands || "0,0,0,0,0").split(",").map(x => Number(x));
+        const out = [0, 0, 0, 0, 0];
+        for (let i = 0; i < 5; i++)
+            if (isFinite(parts[i])) out[i] = Math.max(-12, Math.min(12, parts[i]));
+        return out;
     }
 
     function sendSettings() {
@@ -298,7 +525,10 @@ Item {
             smoothPause: cfg.SmoothPause,
             autoplay: cfg.AutoplayMusic,
             visualizer: cfg.ShowVisualizer && cfg.ShowPlayer,
-            accent: String(theme.accent),     // barras sempre na cor de destaque escolhida
+            reactive: !!cfg.MusicReactive && !wallpaper.isPreview,
+            eqEnabled: !!cfg.EqEnabled,
+            eqBands: parsedEqBands(),
+            accent: String(theme.accent),
             visible: wallpaper.desktopVisible
         })})`);
     }
@@ -311,6 +541,16 @@ Item {
                 layer.lyricsCheckedFor = -1;
                 layer.afterScan(layer.tracksAll);
             }
+            if (key === "PomodoroFocusMin" || key === "PomodoroShortMin" || key === "PomodoroLongMin")
+                layer.pomoApplyConfig();
+            if (key === "ClockShowWeather" || key === "WeatherCity")
+                weatherDebounce.restart();
+            if (key === "MprisEnabled") {
+                if (value) layer.ensureMpris();
+                else layer.stopMpris();
+            }
+            if (key === "MusicVolume" || key === "Shuffle" || key === "RepeatCount")
+                Qt.callLater(layer.pushMprisState);
         }
     }
     Connections {
@@ -322,6 +562,121 @@ Item {
         }
     }
 
+    // ---------- ponte MPRIS2 (D-Bus) ----------
+    property int mprisPort: 0
+    property string mprisToken: ""
+    property var mprisPollXhr: null
+    property bool mprisStarting: false
+    property bool mprisDestroyed: false
+
+    function ensureMpris() {
+        if (wallpaper.isPreview || !cfg.MprisEnabled || mprisPort > 0 || mprisStarting || mprisDestroyed)
+            return;
+        mprisStarting = true;
+        runScript(mprisScript, ["--ensure"], r => {
+            layer.mprisStarting = false;
+            if (r && r.ok && r.port && r.token && layer.cfg.MprisEnabled && !layer.mprisDestroyed) {
+                layer.mprisPort = r.port;
+                layer.mprisToken = r.token;
+                layer.pushMprisState();
+                layer.pollMpris();
+            } else if (layer.cfg.MprisEnabled && !layer.mprisDestroyed) {
+                mprisRetryTimer.restart();
+            }
+        });
+    }
+    function stopMpris() {
+        if (mprisPollXhr) {
+            try { mprisPollXhr.abort(); } catch (e) {}
+            mprisPollXhr = null;
+        }
+        if (mprisPort > 0 && mprisToken) {
+            const port = mprisPort, tok = mprisToken;
+            mprisPort = 0;
+            mprisToken = "";
+            const xhr = new XMLHttpRequest();
+            xhr.open("POST", `http://127.0.0.1:${port}/shutdown`, true);
+            xhr.setRequestHeader("X-Token", tok);
+            xhr.send("{}");
+        } else {
+            mprisPort = 0;
+            mprisToken = "";
+        }
+    }
+    function pushMprisState() {
+        if (!mprisPort || !mprisToken || wallpaper.isPreview || mprisDestroyed)
+            return;
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", `http://127.0.0.1:${mprisPort}/state`, true);
+        xhr.setRequestHeader("Content-Type", "application/json");
+        xhr.setRequestHeader("X-Token", mprisToken);
+        const payload = {
+            playing: !!music.playing,
+            url: music.url || "",
+            title: music.info.title || music.name || "",
+            artist: music.info.artist || "",
+            album: music.info.album || "",
+            cover: music.cover ? String(music.cover).split("?")[0] : "",
+            pos: music.pos || 0,
+            dur: music.dur || 0,
+            volume: (cfg.MusicVolume ?? 60) / 100,
+            shuffle: !!cfg.Shuffle,
+            repeatCount: Number(cfg.RepeatCount ?? 0),
+            canGoNext: visibleTracks.count > 1 || (music.queue && music.queue.length > 0),
+            canGoPrev: visibleTracks.count > 0
+        };
+        xhr.send(JSON.stringify(payload));
+    }
+    function handleMprisCmd(c) {
+        if (!c || !c.cmd) return;
+        if (c.cmd === "setVolume") wallpaper.setConfig("MusicVolume", Math.max(0, Math.min(100, Number(c.arg) || 0)));
+        else if (c.cmd === "setShuffle") wallpaper.setConfig("Shuffle", !!c.arg);
+        else if (c.cmd === "setRepeat") wallpaper.setConfig("RepeatCount", Number(c.arg) || 0);
+        else music.command(c.cmd, c.arg);
+    }
+    function pollMpris() {
+        if (!mprisPort || !mprisToken || mprisDestroyed || !cfg.MprisEnabled || wallpaper.isPreview)
+            return;
+        const xhr = new XMLHttpRequest();
+        mprisPollXhr = xhr;
+        xhr.open("GET", `http://127.0.0.1:${mprisPort}/poll`, true);
+        xhr.setRequestHeader("X-Token", mprisToken);
+        xhr.timeout = 25000;
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return;
+            if (layer.mprisPollXhr === xhr)
+                layer.mprisPollXhr = null;
+            if (layer.mprisDestroyed || !layer.cfg.MprisEnabled || !layer.mprisPort)
+                return;
+            if (xhr.status === 200) {
+                try {
+                    const res = JSON.parse(xhr.responseText);
+                    for (const c of (res.commands || []))
+                        layer.handleMprisCmd(c);
+                } catch (e) {}
+                Qt.callLater(layer.pollMpris);
+            } else {
+                layer.mprisPort = 0;
+                layer.mprisToken = "";
+                mprisRetryTimer.restart();
+            }
+        };
+        xhr.send();
+    }
+    Timer {
+        id: mprisHeartbeat
+        interval: 5000
+        repeat: true
+        running: layer.mprisPort > 0 && layer.music.playing
+        onTriggered: layer.pushMprisState()
+    }
+    Timer {
+        id: mprisRetryTimer
+        interval: 3000
+        onTriggered: layer.ensureMpris()
+    }
+
     // ---------- estado da música (vem da página de áudio do player) ----------
     readonly property QtObject music: QtObject {
         property bool ready: false
@@ -331,12 +686,12 @@ Item {
         property string name: ""
         property real pos: 0
         property real dur: 0
-        // capa e tags lidas do arquivo (vazias até a leitura terminar)
+        property real bass: 0
+        property var queue: []
         property string cover: ""
-        property string coverColor: ""        // cor de destaque tirada da capa
-        property var lyrics: []               // [{ t: segundos, text }] da letra sincronizada
+        property string coverColor: ""
+        property var lyrics: []
         property var tags: ({})
-        // posição "ao vivo" (a página manda 1x por segundo; aqui interpola para a letra andar suave)
         property real posStamp: 0
         onPosChanged: posStamp = Date.now()
         readonly property var info: {
@@ -349,7 +704,12 @@ Item {
             layer.readMeta(url);
             layer.onTrackChanged();
         }
-        onPlayingChanged: layer.saveResume()
+        onPlayingChanged: {
+            layer.saveResume();
+            layer.pushMprisState();
+        }
+        onDurChanged: layer.pushMprisState()
+        onCoverChanged: layer.pushMprisState()
         function command(cmd, arg) {
             player.run(`wp.command(${JSON.stringify(cmd)}, ${JSON.stringify(arg ?? null)})`);
         }
@@ -455,7 +815,6 @@ Item {
             if (fim.nao_encontradas) parts.push(fim.nao_encontradas + " sem capa oficial");
             if (fim.erros) parts.push(fim.erros + " com erro");
             layer.organizeStatus = parts.length ? parts.join(" · ") : "Nenhuma música na pasta";
-            // relê a biblioteca e a capa da música atual
             layer.metaCache = {};
             layer.readMeta(layer.music.url);
             layer.scan();
@@ -466,6 +825,19 @@ Item {
         music.ready = true;
         sendSettings();
         sendPlaylist();
+    }
+
+    Component.onCompleted: {
+        pomoApplyConfig();
+        if (!wallpaper.isPreview) {
+            if (cfg.MprisEnabled) ensureMpris();
+            if (cfg.ClockShowWeather && String(cfg.WeatherCity || "").trim() !== "") refreshWeather(false);
+        }
+    }
+    Component.onDestruction: {
+        mprisDestroyed = true;
+        saveResume();
+        stopMpris();
     }
 
     // ---------- linhas-guia ----------
@@ -496,6 +868,11 @@ Item {
 
     PlayerWidget {
         id: player
+        host: layer
+    }
+
+    StatsWidget {
+        id: statsWidget
         host: layer
     }
 

@@ -20,6 +20,7 @@ WallpaperItem {
     id: main
 
     readonly property var cfg: main.configuration
+    readonly property bool isPreview: false
 
     readonly property bool effectsActive: cfg.Blur > 0 || cfg.Brightness !== 0 || cfg.Saturation !== 0
     // a área de trabalho está à vista? ("Mostrar área de trabalho" esconde as janelas sem minimizá-las)
@@ -86,6 +87,9 @@ WallpaperItem {
         anchors.fill: parent
         cfg: main.cfg
         animate: main.desktopVisible && !main.userPausedVideo
+        bassLevel: main.widgets?.music.bass ?? 0
+        accentColor: main.widgets?.playerAccent ?? "#7fc4ff"
+        focusMode: main.widgets?.focusMode ?? false
     }
 
     WindowWatcher {
@@ -144,6 +148,11 @@ WallpaperItem {
             text: main.userPausedVideo ? "Retomar animação" : "Pausar animação"
             icon.name: main.userPausedVideo ? "media-playback-start" : "media-playback-pause"
             onTriggered: main.userPausedVideo = !main.userPausedVideo
+        },
+        PlasmaCore.Action {
+            text: main.widgets?.focusMode ? "Sair do modo foco" : "Modo foco"
+            icon.name: "view-private-symbolic"
+            onTriggered: if (main.widgets) main.widgets.toggleFocus()
         },
         PlasmaCore.Action {
             text: "Ajustes do papel de parede"

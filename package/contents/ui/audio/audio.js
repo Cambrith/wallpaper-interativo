@@ -3,8 +3,8 @@
 // no título da página. Nenhuma requisição de rede.
 //
 // Dois "decks" (como numa mesa de DJ) permitem a transição suave entre faixas (crossfade).
-// Grafo: deck A/B -> ganho do deck (normalização x fade) -> mix -> analisador (barras)
-//                                                         -> master (volume x fade de pausa) -> saída
+// Grafo: deck A/B -> ganho do deck (normalização x fade) -> mix -> EQ 5 bandas -> limiter -> analisador
+//                                                                                         -> master -> saída
 "use strict";
 
 const state = {
@@ -13,15 +13,26 @@ const state = {
     normalize: true,      // mesmo volume entre faixas (alvo -14 LUFS, o mesmo do Spotify)
     crossfade: 0,         // segundos de transição entre faixas (0 = emenda sem pausa)
     smoothPause: true,    // pausar e tocar com fade curto, sem estalo
+    reactive: false,      // envia nível de grave para os efeitos de luz do fundo
+    eqEnabled: false,     // equalizador de 5 bandas
+    eqBands: [0, 0, 0, 0, 0],
   },
   playlist: [],
   order: [],
+  queue: [],              // fila "Tocar a seguir": [{ url, name, lufs }]
   pos: -1,
   autoplayDone: false,
   repeatLeft: 0,
   fading: false,
 };
 const TARGET_LUFS = -14;
+const EQ_SPEC = [
+  { freq: 60, type: "lowshelf", q: 0.7 },
+  { freq: 230, type: "peaking", q: 1.0 },
+  { freq: 910, type: "peaking", q: 1.0 },
+  { freq: 3600, type: "peaking", q: 1.0 },
+  { freq: 12000, type: "highshelf", q: 0.7 },
+];
 
 function makeDeck() {
   const el = new Audio();
@@ -32,7 +43,7 @@ const decks = [makeDeck(), makeDeck()];
 let cur = 0;
 const A = () => decks[cur];          // deck que está valendo
 const B = () => decks[1 - cur];      // deck livre (usado na transição)
-let ctx = null, mix = null, master = null, analyser = null;
+let ctx = null, mix = null, eqFilters = [], limiter = null, master = null, analyser = null;
 
 // ---------- grafo de áudio ----------
 function ensureGraph() {
@@ -40,6 +51,23 @@ function ensureGraph() {
   try {
     ctx = new AudioContext();
     mix = ctx.createGain();
+
+    eqFilters = EQ_SPEC.map((spec) => {
+      const f = ctx.createBiquadFilter();
+      f.type = spec.type;
+      f.frequency.value = spec.freq;
+      f.Q.value = spec.q;
+      f.gain.value = 0;
+      return f;
+    });
+
+    limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -1.5;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 12;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.15;
+
     master = ctx.createGain();
     master.gain.value = state.settings.volume;
     analyser = ctx.createAnalyser();
@@ -47,6 +75,7 @@ function ensureGraph() {
     analyser.smoothingTimeConstant = 0.72;
     analyser.minDecibels = -88;
     analyser.maxDecibels = -22;
+
     for (const d of decks) {
       d.src = ctx.createMediaElementSource(d.el);
       d.gain = ctx.createGain();
@@ -54,16 +83,41 @@ function ensureGraph() {
       d.src.connect(d.gain);
       d.gain.connect(mix);
     }
-    mix.connect(analyser);
-    mix.connect(master);
+
+    let node = mix;
+    for (const f of eqFilters) {
+      node.connect(f);
+      node = f;
+    }
+    node.connect(limiter);
+    limiter.connect(analyser);
+    limiter.connect(master);
     master.connect(ctx.destination);
     viz.data = new Uint8Array(analyser.frequencyBinCount);
+    applyEq(true);
     return true;
   } catch (e) {
     ctx = null;
+    eqFilters = [];
+    limiter = null;
     return false;
   }
 }
+
+function applyEq(immediate = false) {
+  if (!ctx || !eqFilters.length) return;
+  const bands = Array.isArray(state.settings.eqBands) ? state.settings.eqBands : [0, 0, 0, 0, 0];
+  for (let i = 0; i < eqFilters.length; i++) {
+    const raw = state.settings.eqEnabled ? Number(bands[i] || 0) : 0;
+    const db = Math.max(-12, Math.min(12, isFinite(raw) ? raw : 0));
+    if (immediate) {
+      eqFilters[i].gain.setValueAtTime(db, ctx.currentTime);
+    } else {
+      ramp(eqFilters[i].gain, db, 0.08);
+    }
+  }
+}
+
 // rampa suave de um parâmetro de áudio até "value" em "secs" segundos
 function ramp(param, value, secs) {
   if (!ctx) return;
@@ -80,22 +134,45 @@ function trackGain(item) {
 }
 
 // ---------- estado para o QML ----------
+let bassLevel = 0;
+let lastBassSent = 0;
+let lastBassTime = 0;
+
 function current() {
-  return state.pos >= 0 ? state.playlist[state.order[state.pos]] : null;
+  return A().item || (state.pos >= 0 ? state.playlist[state.order[state.pos]] : null);
 }
-function publish() {
+function publish(forceBass) {
   const c = current();
   const el = A().el;
+  const idx = c ? state.playlist.findIndex((t) => t.url === c.url) : -1;
+  const outBass = (state.settings.reactive && state.settings.visible && !el.paused && !pausing)
+    ? Math.round(bassLevel * 100) / 100
+    : 0;
+  lastBassSent = outBass;
+  if (forceBass) lastBassTime = performance.now();
   document.title = JSON.stringify({
     ready: true,
     playing: !el.paused && !pausing,
-    index: c ? state.order[state.pos] : -1,
+    index: idx,
     url: c ? c.url : "",
     name: c ? c.name : "",
     pos: el.currentTime || 0,
     dur: isFinite(el.duration) ? el.duration : 0,
+    bass: outBass,
+    queue: state.queue.map((q) => q.url),
   });
 }
+function maybePublishBass() {
+  if (!state.settings.reactive || !state.settings.visible) return;
+  const playing = !A().el.paused && !pausing;
+  const rounded = playing ? Math.round(bassLevel * 100) / 100 : 0;
+  const now = performance.now();
+  if (now - lastBassTime >= 66 && Math.abs(rounded - lastBassSent) >= 0.03) {
+    lastBassTime = now;
+    publish();
+  }
+}
+
 // posição atualizada 1x por segundo, só enquanto toca; vigia o fim da faixa para a transição
 let ticker = null, watcher = null;
 function updateTicker() {
@@ -118,19 +195,25 @@ function buildOrder() {
   }
   state.order = o;
 }
-const wrap = (p) => { const n = state.playlist.length; return ((p % n) + n) % n; };
+const wrap = (p) => { const n = state.playlist.length; return n > 0 ? ((p % n) + n) % n : -1; };
+
+function loadItem(item, newPos) {
+  if (!item) return false;
+  stopDeck(B());
+  state.fading = false;
+  if (typeof newPos === "number") state.pos = newPos;
+  state.repeatLeft = Math.max(0, state.settings.repeatCount);
+  const d = A();
+  d.item = item;
+  d.el.src = item.url;
+  if (d.gain) { d.gain.gain.cancelScheduledValues(0); d.gain.gain.value = trackGain(d.item); }
+  return true;
+}
 
 function load(pos) {
   if (!state.playlist.length) return false;
-  stopDeck(B());
-  state.fading = false;
-  state.pos = wrap(pos);
-  state.repeatLeft = Math.max(0, state.settings.repeatCount);
-  const d = A();
-  d.item = current();
-  d.el.src = d.item.url;
-  if (d.gain) { d.gain.gain.cancelScheduledValues(0); d.gain.gain.value = trackGain(d.item); }
-  return true;
+  const p = wrap(pos);
+  return loadItem(state.playlist[state.order[p]], p);
 }
 function stopDeck(d) {
   d.el.pause();
@@ -140,16 +223,22 @@ function stopDeck(d) {
 
 let pausing = null;   // fade de pausa em andamento
 function play() {
-  if (!state.playlist.length) return;
-  if (state.pos < 0 && !load(0)) return;
+  if (!state.playlist.length && !A().item) return;
+  if (state.pos < 0 && !A().item && !load(0)) return;
+  const wasPausing = Boolean(pausing);
   if (pausing) { clearTimeout(pausing); pausing = null; }
   const graph = ensureGraph();
   if (graph && state.settings.smoothPause) {
-    master.gain.cancelScheduledValues(ctx.currentTime);
-    master.gain.setValueAtTime(0, ctx.currentTime);
+    const t = ctx.currentTime;
+    const startVal = wasPausing ? master.gain.value : 0;
+    master.gain.cancelScheduledValues(t);
+    master.gain.setValueAtTime(startVal, t);
     ramp(master.gain, state.settings.volume, 0.35);
   }
   A().el.play().catch(() => {});
+  publish();
+  updateTicker();
+  loop.wake();
 }
 function pause() {
   const el = A().el;
@@ -161,30 +250,35 @@ function pause() {
       el.pause();
       if (B().item) stopDeck(B());
       master.gain.setValueAtTime(state.settings.volume, ctx.currentTime + 0.05);
+      bassLevel = 0;
+      publish(true);
     }, 270);
-    publish();
+    bassLevel = 0;
+    publish(true);
   } else {
     el.pause();
+    bassLevel = 0;
+    publish(true);
   }
 }
 
-// troca para a faixa "toPos" misturando as duas em "secs" segundos
-function transition(toPos, secs) {
+function transitionToItem(item, secs, newPos) {
+  if (!item) return;
   const old = A();
-  if (!ctx || old.el.paused || secs <= 0.02 || state.playlist.length < 1) {
-    if (load(toPos)) play();
+  if (!ctx || old.el.paused || secs <= 0.02) {
+    if (loadItem(item, newPos)) play();
     return;
   }
   const nd = B();
   stopDeck(nd);
-  state.pos = wrap(toPos);
+  if (typeof newPos === "number") state.pos = newPos;
   state.repeatLeft = Math.max(0, state.settings.repeatCount);
-  nd.item = current();
-  nd.el.src = nd.item.url;
+  nd.item = item;
+  nd.el.src = item.url;
   nd.gain.gain.cancelScheduledValues(ctx.currentTime);
   nd.gain.gain.setValueAtTime(0, ctx.currentTime);
   nd.el.play().catch(() => {});
-  ramp(nd.gain.gain, trackGain(nd.item), secs);
+  ramp(nd.gain.gain, trackGain(item), secs);
   ramp(old.gain.gain, 0, secs);
   cur = 1 - cur;
   state.fading = true;
@@ -193,22 +287,52 @@ function transition(toPos, secs) {
   updateTicker();
 }
 
+// troca para a faixa "toPos" misturando as duas em "secs" segundos
+function transition(toPos, secs) {
+  if (state.playlist.length < 1) return;
+  const p = wrap(toPos);
+  transitionToItem(state.playlist[state.order[p]], secs, p);
+}
+
+function advance(secs) {
+  if (state.queue.length > 0) {
+    const nextItem = state.queue.shift();
+    transitionToItem(nextItem, secs);
+    return;
+  }
+  if (state.playlist.length > 0) {
+    transition(state.pos + 1, secs);
+  }
+}
+
 const repeatPending = () => state.settings.repeatCount < 0 || state.repeatLeft > 0;
 // perto do fim: começa a próxima faixa por cima (crossfade) ou emenda sem pausa
 function watchEnd() {
   const el = A().el;
-  if (state.fading || el.paused || !isFinite(el.duration) || repeatPending() || state.playlist.length < 2) return;
+  if (state.fading || el.paused || !isFinite(el.duration) || repeatPending()) return;
+  if (state.playlist.length < 2 && state.queue.length === 0) return;
   const left = el.duration - el.currentTime;
   const cf = state.settings.crossfade;
-  if (cf > 0 && left <= cf && el.duration > cf * 2.5) transition(state.pos + 1, Math.max(0.5, left - 0.05));
-  else if (left <= 0.12) transition(state.pos + 1, 0.08);   // "gapless": sem buraco entre as faixas
+  if (cf > 0 && left <= cf && el.duration > cf * 2.5) advance(Math.max(0.5, left - 0.05));
+  else if (left <= 0.12) advance(0.08);   // "gapless": sem buraco entre as faixas
 }
 
 // pulos feitos por você: uma transição curtinha em vez de corte seco
 const skipFade = () => (state.settings.smoothPause ? 0.35 : 0);
 const commands = {
   toggle() { (A().el.paused || pausing) ? play() : pause(); },
-  next() { transition(state.pos + 1, skipFade()); },
+  play() { if (A().el.paused || pausing) play(); },
+  pause() { if (!A().el.paused && !pausing) pause(); },
+  stop() {
+    if (pausing) { clearTimeout(pausing); pausing = null; }
+    const el = A().el;
+    el.pause();
+    if (isFinite(el.duration)) el.currentTime = 0;
+    bassLevel = 0;
+    publish(true);
+    updateTicker();
+  },
+  next() { advance(skipFade()); },
   prev() {
     if (A().el.currentTime > 4) { A().el.currentTime = 0; publish(); return; }
     transition(state.pos - 1, skipFade());
@@ -217,9 +341,51 @@ const commands = {
     const el = A().el;
     if (isFinite(el.duration)) { el.currentTime = Math.max(0, Math.min(1, frac)) * el.duration; publish(); }
   },
+  setPos(sec) {
+    const el = A().el;
+    if (isFinite(el.duration)) { el.currentTime = Math.max(0, Math.min(el.duration, Number(sec) || 0)); publish(); }
+  },
+  seekOffset(sec) {
+    const el = A().el;
+    if (isFinite(el.duration)) { el.currentTime = Math.max(0, Math.min(el.duration, (el.currentTime || 0) + (Number(sec) || 0))); publish(); }
+  },
   playIndex(i) {
     const p = state.order.indexOf(i);
     if (p >= 0) transition(p, skipFade());
+  },
+  enqueueNext(item) {
+    if (!item || !item.url) return;
+    state.queue.unshift(item);
+    publish();
+  },
+  enqueueEnd(item) {
+    if (!item || !item.url) return;
+    state.queue.push(item);
+    publish();
+  },
+  removeQueue(idx) {
+    if (idx >= 0 && idx < state.queue.length) {
+      state.queue.splice(idx, 1);
+      publish();
+    }
+  },
+  moveQueue(arg) {
+    if (!arg) return;
+    const from = arg.from, to = arg.to;
+    if (from < 0 || to < 0 || from >= state.queue.length || to >= state.queue.length || from === to) return;
+    const [it] = state.queue.splice(from, 1);
+    state.queue.splice(to, 0, it);
+    publish();
+  },
+  clearQueue() {
+    if (!state.queue.length) return;
+    state.queue = [];
+    publish();
+  },
+  playQueueIndex(idx) {
+    if (idx < 0 || idx >= state.queue.length) return;
+    const [it] = state.queue.splice(idx, 1);
+    transitionToItem(it, skipFade());
   },
   // enquanto você arrasta a linha do tempo, as barras pintam até o ponto do mouse
   preview(frac) {
@@ -249,7 +415,32 @@ const commands = {
       pausing = null;
       el.pause();
       master.gain.setValueAtTime(state.settings.volume, ctx.currentTime + 0.05);
+      bassLevel = 0;
+      publish(true);
     }, secs * 1000 + 50);
+  },
+  // aviso sonoro suave ao terminar um ciclo do Pomodoro
+  chime() {
+    if (!ensureGraph()) return;
+    const t0 = ctx.currentTime;
+    const vol = 0.16 * Math.max(0.4, state.settings.volume);
+    const notes = [
+      { freq: 523.25, delay: 0.0, dur: 1.1 },
+      { freq: 659.25, delay: 0.18, dur: 1.2 },
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gNode = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(n.freq, t0 + n.delay);
+      gNode.gain.setValueAtTime(0.0001, t0 + n.delay);
+      gNode.gain.exponentialRampToValueAtTime(vol, t0 + n.delay + 0.03);
+      gNode.gain.exponentialRampToValueAtTime(0.0001, t0 + n.delay + n.dur);
+      osc.connect(gNode);
+      gNode.connect(ctx.destination);
+      osc.start(t0 + n.delay);
+      osc.stop(t0 + n.delay + n.dur + 0.05);
+    }
   },
 };
 
@@ -259,12 +450,14 @@ for (const d of decks) {
     const c = state.settings.repeatCount;
     if (c < 0) { d.el.currentTime = 0; play(); }                                    // sem parar
     else if (state.repeatLeft > 0) { state.repeatLeft--; d.el.currentTime = 0; play(); }  // mais uma vez
-    else if (load(state.pos + 1)) play();
+    else advance(0.05);
   });
   for (const ev of ["play", "pause", "loadedmetadata", "emptied", "seeked"]) {
     d.el.addEventListener(ev, () => { if (d === A()) { publish(); updateTicker(); loop.wake(); } });
   }
-  d.el.addEventListener("error", () => { if (d === A() && d.item && state.playlist.length > 1) transition(state.pos + 1, 0); });
+  d.el.addEventListener("error", () => {
+    if (d === A() && d.item && (state.playlist.length > 1 || state.queue.length > 0)) advance(0);
+  });
 }
 
 // ---------- visualizador (Web Audio) ----------
@@ -282,14 +475,42 @@ const viz = {
     this.dirty = true;
   },
   clear() { g.clearRect(0, 0, canvas.width, canvas.height); },
+  updateBass(live) {
+    if (!live || !analyser || !this.data) {
+      bassLevel *= 0.85;
+      if (bassLevel < 0.01) bassLevel = 0;
+      maybePublishBass();
+      return;
+    }
+    const hzPerBin = ctx ? ctx.sampleRate / analyser.fftSize : 21.5;
+    const a = Math.max(1, Math.floor(40 / hzPerBin));
+    const b = Math.max(a + 1, Math.ceil(160 / hzPerBin));
+    let sq = 0, peak = 0, n = 0;
+    for (let k = a; k < b && k < this.data.length; k++) {
+      const x = this.data[k] / 255;
+      sq += x * x; peak = Math.max(peak, x); n++;
+    }
+    let raw = 0.65 * Math.sqrt(sq / Math.max(1, n)) + 0.35 * peak;
+    raw = Math.max(0, (raw - 0.18) / 0.82);
+    const norm = Math.min(1, raw * (0.95 / (this.agc || 0.35)));
+    bassLevel = norm > bassLevel ? bassLevel + (norm - bassLevel) * 0.45 : bassLevel + (norm - bassLevel) * 0.12;
+    maybePublishBass();
+  },
   // desenha um quadro; devolve true enquanto as barras ainda estão se mexendo
   draw() {
     const r = devicePixelRatio || 1;
     const W = canvas.width, H = canvas.height;
     this.clear();
-    if (!state.settings.visualizer) return false;
+    const el = A().el;
+    const live = analyser && !el.paused && !pausing;
+    if (live) analyser.getByteFrequencyData(this.data);
 
-    // barras finas (4 px + 2 px de espaço) em escala logarítmica de 40 Hz a 16 kHz
+    if (!state.settings.visualizer) {
+      this.updateBass(live);
+      return false;
+    }
+
+    // barras finas (4 px + 2 px de espaço) em escala logarítmica de 40 Hz a 10 kHz
     const gap = 2 * r;
     const bars = Math.max(24, Math.floor((W + gap) / (4 * r + gap)));
     if (!this.levels || this.levels.length !== bars) {
@@ -297,9 +518,6 @@ const viz = {
       this.disp = new Float32Array(bars);
     }
     const bw = (W - gap * (bars - 1)) / bars;
-    const el = A().el;
-    const live = analyser && !el.paused && !pausing;
-    if (live) analyser.getByteFrequencyData(this.data);
     const hzPerBin = ctx ? ctx.sampleRate / analyser.fftSize : 21.5;
     const f0 = 40, f1 = 10000;
     let moving = false;
@@ -337,6 +555,8 @@ const viz = {
       this.disp[i] = Math.min(1, (0.16 * l + 0.68 * c + 0.16 * rr) * k);
     }
 
+    this.updateBass(live);
+
     // todas as barras na mesma cor (a cor de destaque), em degradê de baixo para cima
     const accent = "#" + String(state.settings.accent).replace("#", "").slice(-6);
     const floor = 2 * r;
@@ -344,21 +564,30 @@ const viz = {
     const fill = g.createLinearGradient(0, H, 0, 0);
     fill.addColorStop(0, accent + "99");
     fill.addColorStop(1, accent);
-    g.beginPath();
-    for (let i = 0; i < bars; i++) {
-      const h = Math.max(floor, Math.pow(this.disp[i], 1.45) * H);
-      g.roundRect(i * (bw + gap), H - h, bw, h, [rad, rad, 0, 0]);
-    }
-    // brilho suave atrás das barras
-    g.save();
-    g.shadowColor = accent;
-    g.shadowBlur = 9 * r;
-    g.globalAlpha = 0.3;
-    g.fillStyle = fill;
-    g.fill();
-    g.restore();
-    g.fillStyle = fill;
-    g.fill();
+
+    const cut = this.preview !== null ? Math.round(this.preview * bars) : bars;
+    const drawRange = (from, to, alpha) => {
+      if (from >= to) return;
+      g.beginPath();
+      for (let i = from; i < to; i++) {
+        const h = Math.max(floor, Math.pow(this.disp[i], 1.45) * H);
+        g.roundRect(i * (bw + gap), H - h, bw, h, [rad, rad, 0, 0]);
+      }
+      g.save();
+      g.globalAlpha = alpha * 0.3;
+      g.shadowColor = accent;
+      g.shadowBlur = 9 * r;
+      g.fillStyle = fill;
+      g.fill();
+      g.restore();
+      g.save();
+      g.globalAlpha = alpha;
+      g.fillStyle = fill;
+      g.fill();
+      g.restore();
+    };
+    drawRange(0, cut, 1.0);
+    if (cut < bars) drawRange(cut, bars, 0.30);
     return moving;
   },
 };
@@ -369,7 +598,7 @@ const loop = {
   playing() { return !A().el.paused && !pausing; },
   needed() {
     if (!state.settings.visible || document.hidden) return false;
-    return (this.playing() && state.settings.visualizer) || viz.settling || viz.dirty;
+    return (this.playing() && (state.settings.visualizer || state.settings.reactive)) || viz.settling || viz.dirty;
   },
   wake() {
     if (!this.playing()) viz.settling = true;
@@ -396,36 +625,49 @@ window.wp = {
     const prevShuffle = state.settings.shuffle;
     const prevRepeat = state.settings.repeatCount;
     const prevNorm = state.settings.normalize;
+    const prevReactive = state.settings.reactive;
+    const prevVisible = state.settings.visible;
     Object.assign(state.settings, s);
     state.settings.volume = Math.min(1, Math.max(0, s.volume));
     if (prevRepeat !== s.repeatCount) state.repeatLeft = Math.max(0, s.repeatCount);
     if (master && !pausing) ramp(master.gain, state.settings.volume, 0.12);
     if (prevNorm !== s.normalize && A().gain && !state.fading) ramp(A().gain.gain, trackGain(A().item), 0.8);
+    applyEq(false);
     viz.dirty = true;
     if (prevShuffle !== s.shuffle && state.playlist.length) {
-      const cur = state.pos >= 0 ? state.order[state.pos] : -1;
+      const curItem = current();
       buildOrder();
-      state.pos = cur >= 0 ? state.order.indexOf(cur) : -1;
+      const idx = curItem ? state.playlist.findIndex((t) => t.url === curItem.url) : -1;
+      state.pos = idx >= 0 ? state.order.indexOf(idx) : -1;
+    }
+    if ((prevReactive && !state.settings.reactive) || (prevVisible && !state.settings.visible)) {
+      bassLevel = 0;
+      publish(true);
     }
     loop.wake();
   },
   setPlaylist(list) {
-    const cur = current()?.url ?? null;
+    const curItem = current();
+    const curUrl = curItem?.url ?? null;
     const wasPlaying = !A().el.paused;
     // mesma lista (só dados novos, como o volume medido): mantém a ordem do aleatório
     const same = list.length === state.playlist.length && list.every((t, i) => t.url === state.playlist[i].url);
     state.playlist = list;
     if (!same) buildOrder();
-    state.pos = cur ? state.order.findIndex((i) => list[i].url === cur) : -1;
+    const idx = curUrl ? list.findIndex((t) => t.url === curUrl) : -1;
+    state.pos = idx >= 0 ? state.order.indexOf(idx) : -1;
     // a medição de volume pode chegar depois: atualiza o ganho da faixa atual sem pulo
-    if (cur && state.pos >= 0 && A().item && !state.fading) {
-      A().item = current();
+    if (curUrl && idx >= 0 && A().item && !state.fading) {
+      A().item = list[idx];
       if (A().gain) ramp(A().gain.gain, trackGain(A().item), 1.0);
     }
-    if (cur && state.pos < 0) {
-      stopDeck(A());
-      // trocou de playlist enquanto tocava: segue tocando, agora pela nova lista
-      if (wasPlaying && list.length) play();
+    if (curUrl && state.pos < 0 && !state.queue.some((q) => q.url === curUrl)) {
+      const inNew = list.find((t) => t.url === curUrl);
+      if (!inNew) {
+        stopDeck(A());
+        // trocou de playlist enquanto tocava: segue tocando, agora pela nova lista
+        if (wasPlaying && list.length) play();
+      }
     }
     if (state.settings.autoplay && !state.autoplayDone && list.length) {
       state.autoplayDone = true;

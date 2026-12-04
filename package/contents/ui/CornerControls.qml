@@ -54,7 +54,7 @@ Item {
     // ---------- área sensível do canto (não bloqueia cliques nos ícones) ----------
     Item {
         width: 110
-        height: 130
+        height: 150
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         HoverHandler { id: hotZone }
@@ -90,6 +90,13 @@ Item {
 
         HoverHandler { id: dockHover }
 
+        DockButton {
+            order: 3
+            iconName: "view-private-symbolic"
+            label: root.host.focusMode ? "Sair do foco" : "Modo foco"
+            active: root.host.focusMode
+            onClicked: root.host.toggleFocus()
+        }
         DockButton {
             order: 2
             iconName: "configure-symbolic"

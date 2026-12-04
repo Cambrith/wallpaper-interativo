@@ -406,6 +406,13 @@ def cmd_editar(args):
             if side.exists():
                 (dest / ".capas").mkdir(exist_ok=True)
                 shutil.move(str(side), str(dest / ".capas" / side.name))
+            lrc_hidden = folder / ".letras" / (path.stem + ".lrc")
+            if lrc_hidden.exists():
+                (dest / ".letras").mkdir(exist_ok=True)
+                shutil.move(str(lrc_hidden), str(dest / ".letras" / lrc_hidden.name))
+            lrc_side = folder / (path.stem + ".lrc")
+            if lrc_side.exists():
+                shutil.move(str(lrc_side), str(dest / lrc_side.name))
             msg += " · movida"
     print(json.dumps({"ok": True, "mensagem": msg, "capa": bool(cover_path)}, ensure_ascii=False))
 

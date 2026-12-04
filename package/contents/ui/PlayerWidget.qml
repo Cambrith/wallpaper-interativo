@@ -1,6 +1,7 @@
 /*
  * Player de música, posicionável. A interface é QML (clicável e arrastável);
  * uma mini página web (audio/audio.html) toca o áudio e desenha o visualizador real.
+ * Também integra de forma limpa as abas de Pomodoro e Fila ("A seguir").
  */
 import QtQuick
 import QtQuick.Layouts
@@ -19,15 +20,24 @@ Movable {
     readonly property var cfg: host.cfg
     readonly property var t: host.theme
     readonly property var music: host.music
+    // modo interno do card: "music", "pomodoro", "queue"
+    property string cardMode: "music"
+    onCompactChanged: if (compact) cardMode = "music"
+
     // cor do player: tirada da capa quando a opção está ligada (muda com transição suave)
     property color accent: host.playerAccent
     Behavior on accent { ColorAnimation { duration: 600; easing.type: Easing.InOutQuad } }
 
     // letra sincronizada: linha atual pela posição "ao vivo"
     readonly property bool showLyrics: cfg.ShowLyrics && music.lyrics.length > 0 && !compact
-    property real livePos: music.pos
+    property real livePos: 0
     readonly property real liveFrac: music.dur > 0 ? Math.max(0, Math.min(1, livePos / music.dur)) : 0
     property bool showRemaining: false
+    Connections {
+        target: pw.music
+        function onPosChanged() { pw.livePos = pw.music.pos; }
+        function onUrlChanged() { pw.livePos = 0; }
+    }
     Timer {
         interval: 200
         repeat: true
@@ -45,7 +55,6 @@ Movable {
 
     // volume: rolagem do mouse sobre o player; mostra um indicador por um instante
     property bool volumeOsd: false
-    // some sozinho depois de um tempo parado (não some enquanto o mouse está no painel ou arrastando)
     Timer { id: osdTimer; interval: 2200; onTriggered: if (!volPanel.busy) pw.volumeOsd = false; else restart() }
     function openVolume() {
         volumeOsd = !volumeOsd;
@@ -72,9 +81,12 @@ Movable {
     readonly property bool compact: cfg.PlayerStyle === "compacto"
     readonly property int count: host.playlist.count
     readonly property bool hasTrack: music.name !== ""
-    readonly property bool empty: count === 0
+    readonly property bool empty: count === 0 && music.queue.length === 0 && !hasTrack
 
-    visible: cfg.ShowPlayer && !(cfg.PlayerHideWhenIdle && !music.playing && !host.editMode)
+    readonly property bool hiddenByFocus: host.focusMode && !!cfg.FocusHidePlayer && cardMode !== "pomodoro" && !host.editMode
+    opacity: hiddenByFocus ? 0 : 1
+    Behavior on opacity { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+    visible: cfg.ShowPlayer && !(cfg.PlayerHideWhenIdle && !music.playing && !host.editMode && cardMode === "music") && opacity > 0.005
     width: compact ? 320 : 380
     height: card.height
 
@@ -97,32 +109,36 @@ Movable {
     Rectangle {
         id: card
         width: parent.width
-        height: content.implicitHeight + (pw.compact ? 24 : 36)
+        height: (pw.cardMode === "pomodoro" ? pomoCol.implicitHeight
+               : (pw.cardMode === "queue" ? queueCol.implicitHeight
+               : content.implicitHeight)) + (pw.compact ? 24 : 36)
+        Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         radius: pw.t.radius
         color: pw.t.glass
         border.width: 1
         border.color: pw.t.edge
 
         WheelHandler {
-            enabled: !pw.host.editMode && !pw.empty
+            enabled: !pw.host.editMode && !pw.empty && pw.cardMode === "music"
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: event => pw.changeVolume(event.angleDelta.y > 0 ? 5 : (event.angleDelta.y < 0 ? -5 : 0))
         }
 
+        // ================= MODO MÚSICA (principal) =================
         ColumnLayout {
             id: content
+            visible: pw.cardMode === "music"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: pw.compact ? 12 : 18
             spacing: pw.compact ? 8 : 12
 
-            // ----- capa + título -----
+            // ----- capa + título + chips -----
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 14
 
-                // capa do álbum (do arquivo); sem capa, uma arte gerada a partir do nome da música
                 Item {
                     id: art
                     Layout.preferredWidth: pw.compact ? 48 : 76
@@ -156,7 +172,6 @@ Movable {
                             font.weight: Font.Light
                         }
                     }
-                    // sem música tocando: um disco de vinil sobre um fundo escuro com brilho suave
                     Rectangle {
                         anchors.fill: parent
                         radius: art.r
@@ -224,7 +239,6 @@ Movable {
                         opacity: pw.music.cover !== "" && status === Image.Ready ? 1 : 0
                         visible: opacity > 0
                         Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
-                        // cantos arredondados (a textura fica em cache: custo só quando a capa muda)
                         layer.enabled: true
                         layer.effect: MultiEffect {
                             maskEnabled: true
@@ -241,7 +255,6 @@ Movable {
                         layer.enabled: true
                         layer.smooth: true
                     }
-                    // contorno fino para a capa não "vazar" no fundo
                     Rectangle {
                         anchors.fill: parent
                         radius: art.r
@@ -294,54 +307,156 @@ Movable {
                     }
                 }
 
-                // playlist atual: clique para ir para a próxima (só aparece se houver subpastas)
-                Rectangle {
-                    id: listChip
-                    visible: !pw.compact && pw.host.playlistNames.length > 0
-                    Layout.alignment: Qt.AlignTop
-                    Layout.maximumWidth: 120
-                    Layout.preferredWidth: chipRow.implicitWidth + 20
-                    implicitHeight: 26
-                    radius: 13
-                    color: chipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07)
-                    Behavior on color { ColorAnimation { duration: 120 } }
+                // cantinho superior direito: fila / pomodoro + playlist
+                ColumnLayout {
+                    visible: !pw.compact && (pw.host.playlistNames.length > 0 || pw.cfg.ShowPomodoro || pw.music.queue.length > 0)
+                    Layout.alignment: Qt.AlignTop | Qt.AlignRight
+                    spacing: 6
+
                     Row {
-                        id: chipRow
-                        anchors.centerIn: parent
-                        width: Math.min(implicitWidth, listChip.width - 20)
+                        Layout.alignment: Qt.AlignRight
                         spacing: 6
-                        Kirigami.Icon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 13
-                            height: 13
-                            source: "media-playlist-play-symbolic"
-                            color: pw.host.activeList ? pw.accent : pw.t.inkDim
-                            isMask: true
+
+                        // fila (aparece quando há faixas na fila)
+                        Rectangle {
+                            id: qChip
+                            visible: pw.music.queue.length > 0
+                            width: qChipRow.implicitWidth + 14
+                            height: 26
+                            radius: 13
+                            color: qChipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
+                            Behavior on color { ColorAnimation { duration: 120 } }
+                            Row {
+                                id: qChipRow
+                                anchors.centerIn: parent
+                                spacing: 4
+                                Kirigami.Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 13; height: 13
+                                    source: "view-media-playlist"
+                                    color: pw.accent
+                                    isMask: true
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: String(pw.music.queue.length)
+                                    color: pw.t.ink
+                                    font.family: pw.t.font
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                    font.features: { "tnum": 1 }
+                                }
+                            }
+                            MouseArea {
+                                id: qChipArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !pw.host.editMode
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: pw.cardMode = "queue"
+                            }
+                            Tip { below: true; show: qChipArea.containsMouse; text: "Fila · " + pw.music.queue.length; hint: "Clique para ver e reordenar" }
                         }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(implicitWidth, listChip.Layout.maximumWidth - 52)
-                            text: pw.host.activeList || "Todas"
-                            elide: Text.ElideRight
-                            color: pw.t.ink
-                            font.family: pw.t.font
-                            font.pixelSize: 11
-                            font.weight: Font.Medium
+
+                        // pomodoro
+                        Rectangle {
+                            id: pChip
+                            visible: !!pw.cfg.ShowPomodoro
+                            width: pw.host.pomoRunning ? pChipRow.implicitWidth + 16 : 26
+                            height: 26
+                            radius: 13
+                            color: pChipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.07)
+                            border.width: pw.host.pomoRunning ? 1 : 0
+                            border.color: Qt.rgba(pw.accent.r, pw.accent.g, pw.accent.b, 0.45)
+                            Behavior on color { ColorAnimation { duration: 120 } }
+                            Row {
+                                id: pChipRow
+                                anchors.centerIn: parent
+                                spacing: 5
+                                Kirigami.Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 13; height: 13
+                                    source: "chronometer-symbolic"
+                                    color: pw.host.pomoRunning ? pw.accent : pw.t.inkDim
+                                    isMask: true
+                                }
+                                Text {
+                                    visible: pw.host.pomoRunning
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: pw.host.pomoFmt(pw.host.pomoSecondsLeft)
+                                    color: pw.accent
+                                    font.family: pw.t.font
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                    font.features: { "tnum": 1 }
+                                }
+                            }
+                            MouseArea {
+                                id: pChipArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !pw.host.editMode
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: pw.cardMode = "pomodoro"
+                            }
+                            Tip {
+                                below: true
+                                show: pChipArea.containsMouse
+                                text: pw.host.pomoRunning ? ("Pomodoro · " + pw.host.pomoFmt(pw.host.pomoSecondsLeft)) : "Pomodoro"
+                                hint: "Alternar para o timer de foco"
+                            }
                         }
                     }
-                    MouseArea {
-                        id: chipArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: !pw.host.editMode
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: pw.host.nextPlaylist()
-                    }
-                    Tip {
-                        below: true
-                        show: chipArea.containsMouse
-                        text: "Playlist: " + (pw.host.activeList || "Todas")
-                        hint: "Clique para ir para a próxima"
+
+                    // playlist atual
+                    Rectangle {
+                        id: listChip
+                        visible: pw.host.playlistNames.length > 0
+                        Layout.alignment: Qt.AlignRight
+                        Layout.maximumWidth: 108
+                        Layout.preferredWidth: chipRow.implicitWidth + 18
+                        implicitHeight: 24
+                        radius: 12
+                        color: chipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07)
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                        Row {
+                            id: chipRow
+                            anchors.centerIn: parent
+                            width: Math.min(implicitWidth, listChip.width - 18)
+                            spacing: 5
+                            Kirigami.Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 12
+                                height: 12
+                                source: "media-playlist-play-symbolic"
+                                color: pw.host.activeList ? pw.accent : pw.t.inkDim
+                                isMask: true
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.min(implicitWidth, listChip.Layout.maximumWidth - 44)
+                                text: pw.host.activeList || "Todas"
+                                elide: Text.ElideRight
+                                color: pw.t.ink
+                                font.family: pw.t.font
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                        }
+                        MouseArea {
+                            id: chipArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !pw.host.editMode
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: pw.host.nextPlaylist()
+                        }
+                        Tip {
+                            below: true
+                            show: chipArea.containsMouse
+                            text: "Playlist: " + (pw.host.activeList || "Todas")
+                            hint: "Clique para ir para a próxima"
+                        }
                     }
                 }
 
@@ -355,24 +470,23 @@ Movable {
             }
 
             // ----- barras ao vivo em pé sobre a linha do tempo -----
-            // Arraste em qualquer ponto das barras ou da linha para mudar o tempo.
             Item {
                 id: stage
                 Layout.fillWidth: true
                 Layout.preferredHeight: pw.compact ? 28 : (pw.cfg.ShowVisualizer ? 72 : 22)
                 visible: !pw.empty
-                readonly property int lineZone: pw.compact ? 0 : 20     // faixa de baixo com a linha do tempo (respiro entre barras e linha)
+                readonly property int lineZone: pw.compact ? 0 : 20
                 readonly property real shownFrac: scrub.dragging ? scrub.frac : pw.liveFrac
 
+                // motor de áudio: mantido fora de "musicView" se precisarmos (aqui fica vivo porque content.visible só esconde visualmente sem destruir)
                 WebEngineView {
                     id: engine
                     anchors.fill: parent
                     anchors.bottomMargin: stage.lineZone
-                    // parado, a página guarda o último quadro (não custa nada); sem faixa, some
-                    visible: pw.hasTrack
+                    visible: pw.hasTrack && pw.cardMode === "music"
                     opacity: pw.volumeOsd ? 0 : (pw.showLyrics && pw.lyricLine !== "" ? 0.28 : 1)
                     Behavior on opacity { NumberAnimation { duration: 300 } }
-                    enabled: false // não pega mouse nem foco
+                    enabled: false
                     backgroundColor: "transparent"
                     url: Qt.resolvedUrl("audio/audio.html")
                     settings.playbackRequiresUserGesture: false
@@ -385,7 +499,6 @@ Movable {
                         if (info.status === WebEngineView.LoadSucceededStatus)
                             pw.host.onEngineReady();
                     }
-                    // a página publica o estado no título (JSON)
                     onTitleChanged: {
                         try {
                             const s = JSON.parse(title);
@@ -396,6 +509,10 @@ Movable {
                             m.name = s.name || "";
                             m.pos = s.pos || 0;
                             m.dur = s.dur || 0;
+                            if (typeof s.bass === "number")
+                                m.bass = s.bass;
+                            if (Array.isArray(s.queue))
+                                m.queue = s.queue;
                         } catch (e) {}
                     }
                     onNavigationRequested: function (request) {
@@ -404,7 +521,6 @@ Movable {
                     }
                 }
 
-                // letra sincronizada: a linha atual por cima das barras, trocando com fade
                 Item {
                     id: lyricBox
                     anchors.fill: parent
@@ -437,7 +553,7 @@ Movable {
                         NumberAnimation { target: lyricText; property: "opacity"; to: 1; duration: 220 }
                     }
                 }
-                // painel de volume: abre pelo botão de volume ou ao rolar o mouse; clique ou arraste para ajustar
+
                 Item {
                     id: volPanel
                     anchors.fill: parent
@@ -454,7 +570,6 @@ Movable {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 12
-                        // alto-falante: clique silencia / volta o som
                         Rectangle {
                             Layout.preferredWidth: 30
                             Layout.preferredHeight: 30
@@ -476,7 +591,6 @@ Movable {
                                 onClicked: { pw.toggleMute(); osdTimer.restart(); }
                             }
                         }
-                        // trilho: clique em qualquer ponto ou arraste
                         Item {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 22
@@ -538,7 +652,6 @@ Movable {
                     }
                 }
 
-                // repouso enquanto nada toca: as mesmas barras, baixinhas
                 Row {
                     id: rest
                     anchors.bottom: parent.bottom
@@ -558,7 +671,6 @@ Movable {
                     }
                 }
 
-                // linha do tempo (base das barras)
                 Item {
                     id: timeline
                     visible: !pw.compact
@@ -583,7 +695,6 @@ Movable {
                             color: pw.accent
                         }
                     }
-                    // bolinha do ponto atual: cresce ao passar o mouse e mais ainda ao arrastar
                     Rectangle {
                         x: parent.width * stage.shownFrac - width / 2
                         anchors.verticalCenter: lineTrack.verticalCenter
@@ -600,7 +711,6 @@ Movable {
                     }
                 }
 
-                // guia vertical no ponto do mouse (atravessa as barras)
                 Rectangle {
                     visible: !pw.compact && scrub.containsMouse && !scrub.dragging && pw.music.dur > 0
                     x: Math.round(scrub.mouseX)
@@ -610,7 +720,6 @@ Movable {
                     color: Qt.rgba(1, 1, 1, 0.28)
                 }
 
-                // etiqueta com o tempo: segue o mouse (ou a bolinha, ao arrastar)
                 Rectangle {
                     id: timeTag
                     readonly property real at: scrub.dragging ? stage.width * scrub.frac : scrub.mouseX
@@ -637,7 +746,6 @@ Movable {
                         font.weight: Font.DemiBold
                         font.features: { "tnum": 1 }
                     }
-                    // biquinho apontando para baixo
                     Rectangle {
                         width: 8
                         height: 8
@@ -649,7 +757,6 @@ Movable {
                     }
                 }
 
-                // arrastar o tempo: pressione em qualquer ponto das barras ou da linha e arraste
                 MouseArea {
                     id: scrub
                     anchors.fill: parent
@@ -754,7 +861,6 @@ Movable {
                 Layout.alignment: Qt.AlignHCenter
                 visible: !pw.compact && !pw.empty
                 spacing: 8
-                // timer de sono: cada clique muda (15, 30, 45, 60, 90 min, fim da faixa, desligado)
                 IconButton {
                     icon: "weather-clear-night-symbolic"
                     size: 32
@@ -774,7 +880,6 @@ Movable {
                     onClicked: pw.host.wallpaper.setConfig("Shuffle", !pw.cfg.Shuffle)
                 }
                 IconButton { icon: "media-skip-backward"; size: 36; tooltip: "Anterior"; hint: "Volta ao início se já passou de 4 s"; onClicked: pw.music.command("prev") }
-                // botão principal
                 Rectangle {
                     width: 52
                     height: 52
@@ -804,7 +909,6 @@ Movable {
                     }
                 }
                 IconButton { icon: "media-skip-forward"; size: 36; tooltip: "Próxima"; onClicked: pw.music.command("next") }
-                // cada clique repete mais uma vez: desligado → 1× → 2× → 3× → 5× → sem parar → desligado
                 IconButton {
                     readonly property int count: pw.cfg.RepeatCount
                     icon: "media-playlist-repeat"
@@ -818,7 +922,6 @@ Movable {
                         pw.host.wallpaper.setConfig("RepeatCount", steps[(steps.indexOf(count) + 1) % steps.length]);
                     }
                 }
-                // volume: clique silencia; rolar o mouse no player ajusta
                 IconButton {
                     icon: pw.volumeIcon
                     size: 32
@@ -826,6 +929,290 @@ Movable {
                     tooltip: pw.cfg.MusicVolume === 0 ? "Sem som" : `Volume ${pw.cfg.MusicVolume}%`
                     hint: "Clique para ajustar · ou role o mouse sobre o player"
                     onClicked: pw.openVolume()
+                }
+            }
+        }
+
+        // ================= MODO POMODORO =================
+        ColumnLayout {
+            id: pomoCol
+            visible: pw.cardMode === "pomodoro" && !pw.compact
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 18
+            spacing: 14
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Kirigami.Icon {
+                    width: 15; height: 15
+                    source: "chronometer-symbolic"
+                    color: pw.accent
+                    isMask: true
+                }
+                Text {
+                    text: pw.host.pomoPhase === "focus" ? "Pomodoro · Foco"
+                        : (pw.host.pomoPhase === "long" ? "Pausa longa" : "Pausa curta")
+                    color: pw.t.ink
+                    font.family: pw.t.font
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+                // 4 pontinhos de ciclos concluídos
+                Row {
+                    spacing: 5
+                    Layout.leftMargin: 4
+                    Repeater {
+                        model: 4
+                        Rectangle {
+                            required property int index
+                            readonly property bool done: index < (pw.host.pomoCompleted % 4 === 0 && pw.host.pomoCompleted > 0 && pw.host.pomoPhase === "long" ? 4 : pw.host.pomoCompleted % 4)
+                            width: 6; height: 6; radius: 3
+                            color: done ? pw.accent : Qt.rgba(1, 1, 1, 0.18)
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                IconButton {
+                    icon: "emblem-music-symbolic"
+                    size: 28
+                    tooltip: "Voltar para a música"
+                    onClicked: pw.cardMode = "music"
+                }
+            }
+
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: 2
+                text: pw.host.pomoFmt(pw.host.pomoSecondsLeft)
+                color: pw.t.ink
+                font.family: pw.t.font
+                font.pixelSize: 44
+                font.weight: Font.Light
+                font.letterSpacing: -1.0
+                font.features: { "tnum": 1 }
+            }
+
+            // barra de progresso
+            Rectangle {
+                Layout.fillWidth: true
+                height: 3
+                radius: 1.5
+                color: Qt.rgba(1, 1, 1, 0.12)
+                Rectangle {
+                    readonly property real frac: pw.host.pomoTotalSeconds > 0
+                        ? Math.max(0, Math.min(1, 1 - pw.host.pomoSecondsLeft / pw.host.pomoTotalSeconds)) : 0
+                    width: Math.max(height, parent.width * frac)
+                    height: parent.height
+                    radius: parent.radius
+                    color: pw.accent
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: pw.host.pomoNotice !== ""
+                horizontalAlignment: Text.AlignHCenter
+                text: pw.host.pomoNotice
+                color: pw.accent
+                font.family: pw.t.font
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                spacing: 12
+                IconButton {
+                    icon: "view-refresh-symbolic"
+                    size: 34
+                    tooltip: "Reiniciar"
+                    onClicked: pw.host.pomoReset()
+                }
+                Rectangle {
+                    width: 52; height: 52; radius: 26
+                    color: pw.accent
+                    scale: pomoPlayArea.pressed ? 0.92 : (pomoPlayArea.containsMouse ? 1.06 : 1)
+                    Behavior on scale { NumberAnimation { duration: 120 } }
+                    Kirigami.Icon {
+                        anchors.centerIn: parent
+                        width: 24; height: 24
+                        source: pw.host.pomoRunning ? "media-playback-pause" : "media-playback-start"
+                        color: "#0b1220"
+                        isMask: true
+                    }
+                    MouseArea {
+                        id: pomoPlayArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !pw.host.editMode
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pw.host.pomoToggle()
+                    }
+                    Tip { show: pomoPlayArea.containsMouse && !pomoPlayArea.pressed; text: pw.host.pomoRunning ? "Pausar" : "Iniciar" }
+                }
+                IconButton {
+                    icon: "media-skip-forward"
+                    size: 34
+                    tooltip: "Pular etapa"
+                    onClicked: pw.host.pomoSkip()
+                }
+                IconButton {
+                    icon: "view-private-symbolic"
+                    size: 34
+                    active: pw.host.focusMode
+                    tooltip: pw.host.focusMode ? "Sair do modo foco" : "Modo foco"
+                    hint: "Escurece a tela mantendo o timer visível"
+                    onClicked: pw.host.toggleFocus()
+                }
+            }
+        }
+
+        // ================= MODO FILA ("A seguir") =================
+        ColumnLayout {
+            id: queueCol
+            visible: pw.cardMode === "queue" && !pw.compact
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 18
+            spacing: 10
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Kirigami.Icon {
+                    width: 15; height: 15
+                    source: "view-media-playlist"
+                    color: pw.accent
+                    isMask: true
+                }
+                Text {
+                    text: pw.music.queue.length ? `A seguir (${pw.music.queue.length})` : "Fila"
+                    color: pw.t.ink
+                    font.family: pw.t.font
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                }
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    visible: pw.music.queue.length > 0
+                    width: clrTxt.implicitWidth + 18
+                    height: 24
+                    radius: 12
+                    color: clrArea.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
+                    Text { id: clrTxt; anchors.centerIn: parent; text: "Limpar"; color: pw.t.inkDim; font.family: pw.t.font; font.pixelSize: 11; font.weight: Font.Medium }
+                    MouseArea { id: clrArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pw.host.clearQueue() }
+                }
+                IconButton {
+                    icon: "emblem-music-symbolic"
+                    size: 28
+                    tooltip: "Voltar para a música"
+                    onClicked: pw.cardMode = "music"
+                }
+            }
+
+            Text {
+                visible: pw.music.queue.length === 0
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                Layout.bottomMargin: 8
+                wrapMode: Text.WordWrap
+                text: "Fila vazia. Adicione músicas pelo botão de fila em Ajustes → Biblioteca."
+                color: pw.t.inkDim
+                font.family: pw.t.font
+                font.pixelSize: 12
+            }
+
+            Flickable {
+                visible: pw.music.queue.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(180, qListCol.implicitHeight)
+                contentHeight: qListCol.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: qListCol
+                    width: parent.width
+                    spacing: 4
+                    Repeater {
+                        model: pw.music.queue
+                        delegate: Rectangle {
+                            id: qItem
+                            required property int index
+                            required property string modelData
+                            readonly property var track: pw.host.tracksByUrl[modelData] || {}
+                            readonly property string titleText: track.title || pw.host.trackInfo(track.name || "").title || "Faixa"
+                            readonly property string artistText: track.artist || pw.host.trackInfo(track.name || "").artist || ""
+                            width: qListCol.width
+                            height: 40
+                            radius: 10
+                            color: qRowArea.containsMouse ? Qt.rgba(1, 1, 1, 0.07) : Qt.rgba(1, 1, 1, 0.03)
+
+                            MouseArea {
+                                id: qRowArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: { pw.host.playQueueIndex(qItem.index); pw.cardMode = "music"; }
+                            }
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 6
+                                spacing: 8
+                                Text {
+                                    text: qItem.index + 1
+                                    color: pw.t.inkFaint
+                                    font.family: pw.t.font
+                                    font.pixelSize: 11
+                                    font.features: { "tnum": 1 }
+                                }
+                                Column {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Text {
+                                        width: parent.width
+                                        text: qItem.titleText
+                                        elide: Text.ElideRight
+                                        color: pw.t.ink
+                                        font.family: pw.t.font
+                                        font.pixelSize: 12
+                                        font.weight: Font.Medium
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        visible: qItem.artistText !== ""
+                                        text: qItem.artistText
+                                        elide: Text.ElideRight
+                                        color: pw.t.inkDim
+                                        font.family: pw.t.font
+                                        font.pixelSize: 10
+                                    }
+                                }
+                                IconButton {
+                                    icon: "go-up-symbolic"
+                                    size: 24
+                                    visible: qItem.index > 0
+                                    onClicked: pw.host.moveQueue(qItem.index, qItem.index - 1)
+                                }
+                                IconButton {
+                                    icon: "go-down-symbolic"
+                                    size: 24
+                                    visible: qItem.index < pw.music.queue.length - 1
+                                    onClicked: pw.host.moveQueue(qItem.index, qItem.index + 1)
+                                }
+                                IconButton {
+                                    icon: "window-close-symbolic"
+                                    size: 24
+                                    onClicked: pw.host.removeQueue(qItem.index)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -844,7 +1231,6 @@ Movable {
         Timer { id: delay; interval: 450; onTriggered: tip.armed = true }
 
         z: 1000
-        // centralizada no botão, mas sem sair das laterais do player
         x: {
             const want = (parent.width - width) / 2;
             if (!shown)
@@ -899,8 +1285,8 @@ Movable {
         property int size: 32
         property bool active: false
         property string tooltip: ""
-        property string hint: ""      // segunda linha da dica (o que o clique faz)
-        property string badge: ""     // selo com número no canto (ex.: repetições)
+        property string hint: ""
+        property string badge: ""
         signal clicked
         width: size
         height: size
@@ -914,7 +1300,6 @@ Movable {
             color: ib.active ? pw.accent : (ma.containsMouse ? pw.t.ink : pw.t.inkDim)
             isMask: true
         }
-        // selo: círculo na cor de destaque com o número centralizado; dá uma "pulada" quando muda
         Rectangle {
             id: bdg
             visible: ib.badge !== ""
@@ -926,7 +1311,6 @@ Movable {
             color: pw.accent
             border.width: 2
             border.color: Qt.rgba(0.04, 0.06, 0.10, 1)
-            // infinito desenhado como curva: fica centralizado e com espessura certa em qualquer tamanho
             Shape {
                 visible: ib.badge === "∞"
                 anchors.centerIn: parent

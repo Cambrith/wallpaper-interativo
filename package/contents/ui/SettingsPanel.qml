@@ -37,14 +37,84 @@ Rectangle {
         { id: "relogio", name: "Relógio", icon: "clock-symbolic", desc: "Hora, data, posição e estilo do relógio." },
         { id: "player", name: "Player", icon: "media-playlist-play-symbolic", desc: "Aparência e comportamento do player de música." },
         { id: "musicas", name: "Biblioteca", icon: "folder-music-symbolic", desc: "Pasta, playlists e dados de cada faixa." },
+        { id: "sistema", name: "Sistema", icon: "computer-symbolic", desc: "CPU, memória, swap, disco, rede e temperatura." },
         { id: "aparencia", name: "Aparência", icon: "games-config-theme-symbolic", desc: "Organização dos widgets e cor de destaque." }
     ]
     readonly property var current: sections.find(s => s.id === section)
 
-    // criar playlist / editar faixa
+    // criar playlist / editar faixa / busca e ordenação / equalizador
     property string playlistMsg: ""
     property bool playlistMsgOk: true
     readonly property int pendingCount: host.tracksAll.filter(t => !t.complete).length
+    property string trackFilter: "todas"       // "todas", "incompletas"
+    property string trackSort: "nome"          // "nome", "artista", "album", "ano"
+    readonly property var eqPresets: [
+        { id: "padrao", name: "Padrão", bands: [0, 0, 0, 0, 0] },
+        { id: "graves", name: "Graves", bands: [5, 3, 0, 1, 2] },
+        { id: "voz", name: "Voz", bands: [-2, 1, 4, 3, 0] },
+        { id: "noite", name: "Noite", bands: [3, 1, 0, -2, -3] },
+        { id: "rock", name: "Rock", bands: [4, 2, -1, 3, 4] }
+    ]
+    readonly property var eqLabels: ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "12 kHz"]
+    readonly property var eqBands: {
+        const parts = String(cfg.EqBands || "0,0,0,0,0").split(",").map(x => Number(x));
+        const out = [0, 0, 0, 0, 0];
+        for (let i = 0; i < 5; i++)
+            if (isFinite(parts[i])) out[i] = Math.max(-12, Math.min(12, Math.round(parts[i])));
+        return out;
+    }
+    function setEqBand(idx, val) {
+        const arr = eqBands.slice();
+        arr[idx] = Math.max(-12, Math.min(12, Math.round(val)));
+        set("EqPreset", "custom");
+        set("EqBands", arr.join(","));
+    }
+    function applyEqPreset(preset) {
+        set("EqPreset", preset.id);
+        set("EqBands", preset.bands.join(","));
+        if (!cfg.EqEnabled && preset.id !== "padrao")
+            set("EqEnabled", true);
+    }
+    readonly property var filteredTracks: {
+        const pl = host.playlist;
+        const q = trackSearch.text.trim().toLowerCase();
+        const out = [];
+        for (let i = 0; i < pl.count; i++) {
+            const it = pl.get(i);
+            const guess = host.trackInfo(it.fileBaseName);
+            const title = it.title || guess.title;
+            const artist = it.artist || guess.artist;
+            const album = it.album || "";
+            if (trackFilter === "incompletas" && it.complete)
+                continue;
+            if (q !== "" && title.toLowerCase().indexOf(q) < 0
+                && artist.toLowerCase().indexOf(q) < 0
+                && album.toLowerCase().indexOf(q) < 0)
+                continue;
+            out.push({
+                playlistIndex: i,
+                fileBaseName: it.fileBaseName,
+                fileUrl: it.fileUrl,
+                filePath: it.filePath,
+                title: it.title,
+                artist: it.artist,
+                album: it.album,
+                year: it.year,
+                complete: it.complete,
+                list: it.list,
+                showTitle: title,
+                showArtist: artist
+            });
+        }
+        const s = trackSort;
+        out.sort((a, b) => {
+            if (s === "artista") return (a.showArtist || "\uffff").localeCompare(b.showArtist || "\uffff") || a.showTitle.localeCompare(b.showTitle);
+            if (s === "album") return (a.album || "\uffff").localeCompare(b.album || "\uffff") || a.showTitle.localeCompare(b.showTitle);
+            if (s === "ano") return (b.year || "").localeCompare(a.year || "") || a.showTitle.localeCompare(b.showTitle);
+            return a.showTitle.localeCompare(b.showTitle);
+        });
+        return out;
+    }
     function createPlaylist() {
         const n = newPlaylist.text.trim();
         if (!n)
@@ -289,6 +359,17 @@ Rectangle {
                             SliderRow { label: "Intensidade"; key: "VignetteStrength"; from: 0.1; to: 1; step: 0.05; fmt: v => Math.round(v * 100) + "%"; enabledIf: panel.cfg.Vignette }
                             ToggleRow { label: "Tom conforme a hora"; desc: "Quente ao entardecer, frio à noite"; key: "TimeTint" }
                             SliderRow { label: "Intensidade"; key: "TintStrength"; from: 0.2; to: 2; step: 0.1; fmt: v => Math.round(v * 100) + "%"; enabledIf: panel.cfg.TimeTint }
+                            ToggleRow { label: "Luz reagindo à música"; desc: "Teclado e ambiente pulsam suavemente com os graves"; key: "MusicReactive" }
+                            SliderRow { label: "Intensidade do grave"; key: "MusicReactiveStrength"; from: 0.1; to: 1; step: 0.05; fmt: v => Math.round(v * 100) + "%"; enabledIf: !!panel.cfg.MusicReactive }
+                            Row2 {
+                                label: "Onde reage"
+                                enabledIf: !!panel.cfg.MusicReactive
+                                Segmented {
+                                    options: [{ v: "teclado", t: "Teclado" }, { v: "ambiente", t: "Ambiente" }, { v: "ambos", t: "Ambos" }]
+                                    value: panel.cfg.MusicReactiveMode || "teclado"
+                                    onPicked: v => panel.set("MusicReactiveMode", v)
+                                }
+                            }
                         }
                         Group {
                             title: "Atmosfera"
@@ -296,6 +377,11 @@ Rectangle {
                             SliderRow { label: "Intensidade"; key: "RainAmount"; from: 15; to: 200; step: 5; integer: true; fmt: v => Math.round(v / 2) + "%"; enabledIf: panel.cfg.Rain }
                             ToggleRow { label: "Grão de filme"; desc: "Textura sutil de cinema"; key: "Grain" }
                             SliderRow { label: "Intensidade"; key: "GrainStrength"; from: 0.02; to: 0.2; step: 0.01; fmt: v => Math.round(v * 500) + "%"; enabledIf: panel.cfg.Grain }
+                        }
+                        Group {
+                            title: "Modo foco"
+                            SliderRow { label: "Escurecimento"; key: "FocusDim"; from: 0.15; to: 0.75; step: 0.05; fmt: v => Math.round(v * 100) + "%" }
+                            ToggleRow { label: "Ocultar player no foco"; desc: "Mantém só o relógio e o timer visíveis durante o foco"; key: "FocusHidePlayer" }
                         }
                     }
 
@@ -333,6 +419,54 @@ Rectangle {
                             }
                         }
                         Group {
+                            title: "Abaixo da data"
+                            ToggleRow { label: "Uso do computador"; desc: "CPU, memória e bateria em 1 linha (100% local)"; key: "ClockShowSystem"; enabledIf: panel.cfg.ShowClock }
+                            ToggleRow { label: "Clima"; desc: "Open-Meteo (gratuito, sem conta). Envia só o nome da cidade."; key: "ClockShowWeather"; enabledIf: panel.cfg.ShowClock }
+                            Item {
+                                visible: !!panel.cfg.ClockShowWeather && !!panel.cfg.ShowClock
+                                Layout.fillWidth: true
+                                implicitHeight: 64
+                                Divider { target: parent }
+                                Field {
+                                    id: cityField
+                                    x: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 32 - weatherBtn.width - 10
+                                    placeholderText: "Cidade (ex.: São Paulo)"
+                                    text: panel.cfg.WeatherCity || ""
+                                    onTextEdited: panel.set("WeatherCity", text)
+                                    onAccepted: panel.host.refreshWeather(true)
+                                }
+                                Pill {
+                                    id: weatherBtn
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "Atualizar"
+                                    accent: true
+                                    enabled: cityField.text.trim() !== ""
+                                    opacity: enabled ? 1 : 0.45
+                                    onClicked: panel.host.refreshWeather(true)
+                                }
+                            }
+                            Item {
+                                visible: !!panel.cfg.ClockShowWeather && !!panel.cfg.ShowClock && panel.host.weatherStatus !== ""
+                                Layout.fillWidth: true
+                                implicitHeight: wStatusTxt.implicitHeight + 24
+                                Divider { target: parent }
+                                Text {
+                                    id: wStatusTxt
+                                    x: 16; y: 12
+                                    width: parent.width - 32
+                                    wrapMode: Text.WordWrap
+                                    text: panel.host.weatherStatus
+                                    color: panel.t.inkDim
+                                    font.family: panel.t.font
+                                    font.pixelSize: panel.fsDesc
+                                }
+                            }
+                        }
+                        Group {
                             title: "Posição"
                             PositionPicker { key: "ClockPos" }
                         }
@@ -353,6 +487,15 @@ Rectangle {
                                     options: [{ v: "branco", t: "Branco" }, { v: "destaque", t: "Cor de destaque" }]
                                     value: panel.cfg.ClockColor
                                     onPicked: v => panel.set("ClockColor", v)
+                                }
+                            }
+                            Row2 {
+                                label: "Alinhamento"
+                                desc: "Alinhamento da hora e do dia da semana"
+                                Segmented {
+                                    options: [{ v: "esquerda", t: "Esquerda" }, { v: "centro", t: "Centro" }, { v: "direita", t: "Direita" }]
+                                    value: panel.cfg.ClockAlign || "centro"
+                                    onPicked: v => panel.set("ClockAlign", v)
                                 }
                             }
                             ToggleRow { label: "Sombra suave"; desc: "Ajuda a ler sobre partes claras do vídeo"; key: "ClockShadow" }
@@ -405,6 +548,147 @@ Rectangle {
                                 }
                             }
                             ToggleRow { label: "Tocar ao iniciar a sessão"; key: "AutoplayMusic" }
+                            ToggleRow { label: "Teclas de mídia e Plasma (MPRIS)"; desc: "Controla pelo teclado, barra do Plasma, tela de bloqueio e KDE Connect"; key: "MprisEnabled" }
+                        }
+                        Group {
+                            title: "Pomodoro"
+                            ToggleRow { label: "Timer integrado no player"; desc: "Mostra o botão do Pomodoro no cartão do player"; key: "ShowPomodoro" }
+                            Row2 {
+                                label: "Tempo de foco"
+                                enabledIf: !!panel.cfg.ShowPomodoro
+                                Segmented {
+                                    options: [{ v: 15, t: "15 min" }, { v: 25, t: "25 min" }, { v: 45, t: "45 min" }, { v: 50, t: "50 min" }]
+                                    value: panel.cfg.PomodoroFocusMin
+                                    onPicked: v => panel.set("PomodoroFocusMin", v)
+                                }
+                            }
+                            Row2 {
+                                label: "Pausa curta"
+                                enabledIf: !!panel.cfg.ShowPomodoro
+                                Segmented {
+                                    options: [{ v: 5, t: "5 min" }, { v: 10, t: "10 min" }, { v: 15, t: "15 min" }]
+                                    value: panel.cfg.PomodoroShortMin
+                                    onPicked: v => panel.set("PomodoroShortMin", v)
+                                }
+                            }
+                        }
+                        Group {
+                            title: "Equalizador"
+                            ToggleRow { label: "Equalizador de 5 bandas"; desc: "Graves, médios e agudos com proteção contra distorção"; key: "EqEnabled" }
+                            Item {
+                                Layout.fillWidth: true
+                                implicitHeight: eqPresetFlow.implicitHeight + 24
+                                Divider { target: parent }
+                                Flow {
+                                    id: eqPresetFlow
+                                    x: 16; y: 12
+                                    width: parent.width - 32
+                                    spacing: 8
+                                    Repeater {
+                                        model: panel.eqPresets
+                                        delegate: Pill {
+                                            required property var modelData
+                                            text: modelData.name
+                                            accent: panel.cfg.EqPreset === modelData.id
+                                            onClicked: panel.applyEqPreset(modelData)
+                                        }
+                                    }
+                                    Pill {
+                                        text: "Zerar"
+                                        onClicked: panel.applyEqPreset(panel.eqPresets[0])
+                                    }
+                                }
+                            }
+                            Item {
+                                Layout.fillWidth: true
+                                implicitHeight: 154
+                                opacity: panel.cfg.EqEnabled ? 1 : 0.42
+                                enabled: !!panel.cfg.EqEnabled
+                                Behavior on opacity { NumberAnimation { duration: 150 } }
+                                Divider { target: parent }
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 20
+                                    anchors.rightMargin: 20
+                                    anchors.topMargin: 14
+                                    anchors.bottomMargin: 14
+                                    spacing: 12
+                                    Repeater {
+                                        model: 5
+                                        delegate: ColumnLayout {
+                                            id: bandCol
+                                            required property int index
+                                            readonly property int val: panel.eqBands[index]
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            spacing: 6
+                                            Text {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                text: (bandCol.val > 0 ? "+" : "") + bandCol.val + " dB"
+                                                color: bandCol.val !== 0 ? panel.t.accent : panel.t.inkDim
+                                                font.family: panel.t.font
+                                                font.pixelSize: 11
+                                                font.weight: Font.Medium
+                                                font.features: { "tnum": 1 }
+                                            }
+                                            Item {
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                Rectangle {
+                                                    id: eqTrack
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    width: 4
+                                                    height: parent.height
+                                                    radius: 2
+                                                    color: Qt.rgba(1, 1, 1, 0.12)
+                                                    Rectangle {
+                                                        anchors.horizontalCenter: parent.horizontalCenter
+                                                        width: 10; height: 1
+                                                        y: parent.height / 2
+                                                        color: Qt.rgba(1, 1, 1, 0.22)
+                                                    }
+                                                    Rectangle {
+                                                        readonly property real mid: parent.height / 2
+                                                        readonly property real knobY: parent.height * (1 - (bandCol.val + 12) / 24)
+                                                        width: parent.width
+                                                        y: Math.min(mid, knobY)
+                                                        height: Math.abs(knobY - mid)
+                                                        radius: 2
+                                                        color: panel.t.accent
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    y: Math.max(0, Math.min(parent.height - height, parent.height * (1 - (bandCol.val + 12) / 24) - height / 2))
+                                                    width: 16; height: 16; radius: 8
+                                                    color: "#ffffff"
+                                                    border.width: 3
+                                                    border.color: panel.t.accent
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    anchors.margins: -4
+                                                    preventStealing: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    function setY(py) {
+                                                        const frac = Math.max(0, Math.min(1, 1 - (py - 4) / eqTrack.height));
+                                                        panel.setEqBand(bandCol.index, -12 + frac * 24);
+                                                    }
+                                                    onPressed: mouse => setY(mouse.y)
+                                                    onPositionChanged: mouse => { if (pressed) setY(mouse.y); }
+                                                }
+                                            }
+                                            Text {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                text: panel.eqLabels[bandCol.index]
+                                                color: panel.t.inkFaint
+                                                font.family: panel.t.font
+                                                font.pixelSize: 11
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Group {
                             title: "Posição"
@@ -532,41 +816,167 @@ Rectangle {
                             }
                         }
                         Group {
+                            title: "Fila · Tocar a seguir"
+                            visible: panel.host.music.queue.length > 0
+                            Row2 {
+                                label: `${panel.host.music.queue.length} ${panel.host.music.queue.length === 1 ? "faixa na fila" : "faixas na fila"}`
+                                desc: "Tocam antes de continuar a playlist atual"
+                                Pill { text: "Limpar"; onClicked: panel.host.clearQueue() }
+                            }
+                            Repeater {
+                                model: panel.host.music.queue
+                                delegate: Item {
+                                    id: sq
+                                    required property int index
+                                    required property string modelData
+                                    readonly property var trk: panel.host.tracksByUrl[modelData] || {}
+                                    readonly property string qTitle: trk.title || panel.host.trackInfo(trk.name || "").title || "Faixa"
+                                    readonly property string qArtist: trk.artist || panel.host.trackInfo(trk.name || "").artist || ""
+                                    Layout.fillWidth: true
+                                    implicitHeight: 50
+                                    Divider { target: sq }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: panel.host.playQueueIndex(sq.index)
+                                    }
+                                    Text {
+                                        x: 16
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: sq.index + 1
+                                        color: panel.t.inkFaint
+                                        font.family: panel.t.font
+                                        font.pixelSize: panel.fsDesc
+                                        font.features: { "tnum": 1 }
+                                    }
+                                    Column {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 44
+                                        anchors.right: sqBtns.left
+                                        anchors.rightMargin: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 1
+                                        Text {
+                                            width: parent.width
+                                            text: sq.qTitle
+                                            elide: Text.ElideRight
+                                            color: panel.t.ink
+                                            font.family: panel.t.font
+                                            font.pixelSize: panel.fsLabel
+                                            font.weight: Font.Medium
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            visible: sq.qArtist !== ""
+                                            text: sq.qArtist
+                                            elide: Text.ElideRight
+                                            color: panel.t.inkDim
+                                            font.family: panel.t.font
+                                            font.pixelSize: panel.fsSmall
+                                        }
+                                    }
+                                    Row {
+                                        id: sqBtns
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 2
+                                        RoundIcon { icon: "go-up-symbolic"; visible: sq.index > 0; onClicked: panel.host.moveQueue(sq.index, sq.index - 1) }
+                                        RoundIcon { icon: "go-down-symbolic"; visible: sq.index < panel.host.music.queue.length - 1; onClicked: panel.host.moveQueue(sq.index, sq.index + 1) }
+                                        RoundIcon { icon: "window-close-symbolic"; onClicked: panel.host.removeQueue(sq.index) }
+                                    }
+                                }
+                            }
+                        }
+                        Group {
                             title: panel.host.activeList ? "Faixas  ·  " + panel.host.activeList : "Faixas"
                             Item {
-                                visible: panel.host.playlist.count === 0
+                                visible: panel.host.playlist.count > 0
+                                Layout.fillWidth: true
+                                implicitHeight: 60
+                                Field {
+                                    id: trackSearch
+                                    x: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 32
+                                    leftPadding: 38
+                                    rightPadding: 38
+                                    placeholderText: "Buscar por título, artista ou álbum…"
+                                    Kirigami.Icon {
+                                        x: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 15; height: 15
+                                        source: "edit-find-symbolic"
+                                        color: panel.t.inkFaint
+                                        isMask: true
+                                    }
+                                    RoundIcon {
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: trackSearch.text !== ""
+                                        icon: "edit-clear-symbolic"
+                                        onClicked: trackSearch.text = ""
+                                    }
+                                }
+                            }
+                            Item {
+                                visible: panel.host.playlist.count > 0
+                                Layout.fillWidth: true
+                                implicitHeight: 50
+                                Divider { target: parent }
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 16
+                                    anchors.rightMargin: 16
+                                    spacing: 8
+                                    Pill {
+                                        text: "Todas"
+                                        accent: panel.trackFilter === "todas"
+                                        onClicked: panel.trackFilter = "todas"
+                                    }
+                                    Pill {
+                                        visible: panel.pendingCount > 0
+                                        text: "Incompletas"
+                                        accent: panel.trackFilter === "incompletas"
+                                        onClicked: panel.trackFilter = "incompletas"
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Segmented {
+                                        options: [{ v: "nome", t: "Nome" }, { v: "artista", t: "Artista" }, { v: "album", t: "Álbum" }, { v: "ano", t: "Ano" }]
+                                        value: panel.trackSort
+                                        onPicked: v => panel.trackSort = v
+                                    }
+                                }
+                            }
+                            Item {
+                                visible: panel.filteredTracks.length === 0
                                 Layout.fillWidth: true
                                 implicitHeight: 64
+                                Divider { target: parent }
                                 Text {
                                     anchors.fill: parent
                                     anchors.margins: 16
                                     verticalAlignment: Text.AlignVCenter
                                     wrapMode: Text.WordWrap
                                     lineHeight: 1.3
-                                    text: panel.host.tracksAll.length ? "Esta playlist ainda não tem faixas. Use o lápis em uma faixa de “Todas” para movê-la para cá."
-                                                                      : "Nenhuma música ainda. Salve arquivos MP3, FLAC, OGG, OPUS, M4A ou WAV na pasta e eles aparecem aqui."
+                                    text: panel.host.playlist.count > 0
+                                        ? "Nenhuma faixa corresponde à busca ou ao filtro."
+                                        : (panel.host.tracksAll.length ? "Esta playlist ainda não tem faixas. Use o lápis em uma faixa de “Todas” para movê-la para cá."
+                                                                      : "Nenhuma música ainda. Salve arquivos MP3, FLAC, OGG, OPUS, M4A ou WAV na pasta e eles aparecem aqui.")
                                     color: panel.t.inkDim
                                     font.family: panel.t.font
                                     font.pixelSize: panel.fsDesc
                                 }
                             }
                             Repeater {
-                                model: panel.host.playlist
+                                model: panel.filteredTracks
                                 delegate: Item {
                                     id: tr
                                     required property int index
-                                    required property string fileBaseName
-                                    required property string filePath
-                                    required property string title
-                                    required property string artist
-                                    required property string album
-                                    required property string year
-                                    required property bool complete
-                                    required property string list
-                                    readonly property bool cur: panel.host.music.index === index
-                                    readonly property var guess: panel.host.trackInfo(fileBaseName)
-                                    readonly property string showTitle: title || guess.title
-                                    readonly property string showArtist: artist || guess.artist
+                                    required property var modelData
+                                    readonly property int playlistIndex: modelData.playlistIndex
+                                    readonly property bool cur: panel.host.music.url === modelData.fileUrl
                                     Layout.fillWidth: true
                                     implicitHeight: 60
 
@@ -606,18 +1016,18 @@ Rectangle {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: tr.cur ? panel.host.music.command("toggle") : panel.host.music.command("playIndex", tr.index)
+                                        onClicked: tr.cur ? panel.host.music.command("toggle") : panel.host.music.command("playIndex", tr.playlistIndex)
                                     }
                                     Column {
                                         anchors.left: trNum.right
                                         anchors.leftMargin: 14
-                                        anchors.right: badge.left
+                                        anchors.right: badge.visible ? badge.left : queueBtn.left
                                         anchors.rightMargin: 10
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: 2
                                         Text {
                                             width: parent.width
-                                            text: tr.showTitle
+                                            text: tr.modelData.showTitle
                                             elide: Text.ElideRight
                                             color: tr.cur ? panel.t.accent : panel.t.ink
                                             font.family: panel.t.font
@@ -626,20 +1036,19 @@ Rectangle {
                                         }
                                         Text {
                                             width: parent.width
-                                            text: [tr.showArtist || "Artista desconhecido", tr.album].filter(Boolean).join("  ·  ")
+                                            text: [tr.modelData.showArtist || "Artista desconhecido", tr.modelData.album, tr.modelData.year].filter(Boolean).join("  ·  ")
                                             elide: Text.ElideRight
                                             color: panel.t.inkDim
                                             font.family: panel.t.font
                                             font.pixelSize: panel.fsSmall
                                         }
                                     }
-                                    // faixa com dados faltando: avisa discretamente
                                     Rectangle {
                                         id: badge
-                                        anchors.right: editBtn.left
+                                        anchors.right: queueBtn.left
                                         anchors.rightMargin: 6
                                         anchors.verticalCenter: parent.verticalCenter
-                                        visible: !tr.complete
+                                        visible: !tr.modelData.complete
                                         width: visible ? badgeText.implicitWidth + 18 : 0
                                         height: 22
                                         radius: 11
@@ -655,14 +1064,62 @@ Rectangle {
                                         }
                                     }
                                     RoundIcon {
+                                        id: queueBtn
+                                        anchors.right: editBtn.left
+                                        anchors.rightMargin: 2
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        icon: "media-playlist-append-symbolic"
+                                        onClicked: panel.host.enqueueEnd(tr.modelData.fileUrl)
+                                    }
+                                    RoundIcon {
                                         id: editBtn
                                         anchors.right: parent.right
                                         anchors.rightMargin: 12
                                         anchors.verticalCenter: parent.verticalCenter
                                         icon: "document-edit-symbolic"
-                                        onClicked: editor.openFor({ path: tr.filePath, title: tr.showTitle, artist: tr.showArtist, album: tr.album, list: tr.list, name: tr.fileBaseName })
+                                        onClicked: editor.openFor({ path: tr.modelData.filePath, title: tr.modelData.showTitle, artist: tr.modelData.showArtist, album: tr.modelData.album, list: tr.modelData.list, name: tr.modelData.fileBaseName })
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // ===== Sistema =====
+                    ColumnLayout {
+                        spacing: 0
+                        Group {
+                            title: "Exibição"
+                            ToggleRow { label: "Mostrar cartão do sistema"; desc: "CPU, memória, swap, disco, rede e temperatura"; key: "ShowStats" }
+                            Row2 {
+                                label: "Estilo"
+                                enabledIf: !!panel.cfg.ShowStats
+                                Segmented {
+                                    options: [{ v: "completo", t: "Completo" }, { v: "compacto", t: "Compacto" }]
+                                    value: panel.cfg.StatsStyle || "completo"
+                                    onPicked: v => panel.set("StatsStyle", v)
+                                }
+                            }
+                            Row2 {
+                                label: "Atualização"
+                                desc: "Intervalo de leitura dos sensores locais"
+                                enabledIf: !!panel.cfg.ShowStats
+                                Segmented {
+                                    options: [{ v: 2, t: "2 s" }, { v: 3, t: "3 s" }, { v: 5, t: "5 s" }]
+                                    value: Number(panel.cfg.StatsInterval) || 3
+                                    onPicked: v => panel.set("StatsInterval", v)
+                                }
+                            }
+                        }
+                        Group {
+                            title: "Posição"
+                            Row2 {
+                                label: "Mudar de lugar"
+                                desc: "Segure o cartão do sistema e arraste"
+                                Pill { text: "Organizar"; accent: true; onClicked: panel.editRequested() }
+                            }
+                            Row2 {
+                                label: "Posição original"
+                                Pill { text: "Restaurar"; onClicked: { panel.set("StatsX", 0.049); panel.set("StatsY", 0.64); } }
                             }
                         }
                     }
@@ -674,7 +1131,7 @@ Rectangle {
                             title: "Widgets"
                             Row2 {
                                 label: "Organizar widgets"
-                                desc: "Arraste o relógio e o player livremente"
+                                desc: "Arraste o relógio, o player e o cartão do sistema livremente"
                                 Pill { text: "Organizar"; accent: true; onClicked: panel.editRequested() }
                             }
                             Row2 {
@@ -684,6 +1141,7 @@ Rectangle {
                                     onClicked: {
                                         panel.set("ClockPos", "livre"); panel.set("ClockX", 0.56); panel.set("ClockY", 0.10);
                                         panel.set("PlayerX", 0.03); panel.set("PlayerY", 0.70);
+                                        panel.set("StatsX", 0.049); panel.set("StatsY", 0.64);
                                     }
                                 }
                             }
@@ -1018,8 +1476,15 @@ Rectangle {
         selectionColor: Qt.rgba(panel.t.accent.r, panel.t.accent.g, panel.t.accent.b, 0.45)
         selectedTextColor: panel.t.ink
         selectByMouse: true
+        activeFocusOnTab: true
         font.family: panel.t.font
         font.pixelSize: panel.fsLabel
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            propagateComposedEvents: true
+            onPressed: mouse => { fld.forceActiveFocus(); mouse.accepted = false; }
+        }
         background: Rectangle {
             radius: 10
             color: Qt.rgba(1, 1, 1, 0.06)

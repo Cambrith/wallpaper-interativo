@@ -1,6 +1,5 @@
 // Prévia fora da tela: desenha os widgets sobre um quadro do vídeo e salva PNGs.
 // Uso: QT_QPA_PLATFORM=offscreen qml tools/preview.qml -- <pasta de saída>
-// (a configuração é um objeto simples com os padrões de main.xml; não reage a mudanças)
 import QtQuick
 import QtQuick.Window
 import "../package/contents/ui" as UI
@@ -13,8 +12,14 @@ Window {
     color: "black"
 
     Image { anchors.fill: parent; source: "quadro.jpg"; fillMode: Image.PreserveAspectCrop }
-    Image { anchors.fill: parent; source: "../package/contents/images/vinheta.png"; opacity: 0.6 }
-    Rectangle { anchors.fill: parent; color: Qt.rgba(0.12, 0.20, 0.47, 0.16) }
+    UI.Effects {
+        anchors.fill: parent
+        cfg: fakeWallpaper.configuration
+        animate: true
+        bassLevel: layer.music.bass
+        accentColor: layer.playerAccent
+        focusMode: layer.focusMode
+    }
     // painéis do Plasma (só para referência visual)
     Rectangle { width: parent.width; height: 38; color: "#0f2236" }
 
@@ -22,7 +27,30 @@ Window {
         id: fakeWallpaper
         property bool desktopVisible: true
         property bool userPausedVideo: false
-        property var configuration: ({"VideoUrl": "file:///home/cambrith/Vídeos/wallpaper_final_1080p_respirando_v2.mp4", "PlaybackRate": 1.0, "Brightness": 0.0, "Saturation": 0.0, "Blur": 0.0, "PauseWhenMaximized": true, "Vignette": true, "VignetteStrength": 0.6, "TimeTint": true, "TintStrength": 1.0, "Rain": false, "RainAmount": 60, "Grain": false, "GrainStrength": 0.06, "ShowClock": true, "ClockPos": "livre", "ClockX": 0.56, "ClockY": 0.1, "ClockSize": 96, "ClockWeight": 200, "ClockSeconds": false, "ClockShowDate": true, "ClockOpacity": 0.92, "Clock12h": false, "ClockGreeting": true, "ClockDateFormat": "completa", "ClockDateCase": "inicial", "ClockColor": "branco", "ClockShadow": true, "ShowPlayer": true, "PlayerStyle": "completo", "PlayerX": 0.03, "PlayerY": 0.7, "PlayerHideWhenIdle": false, "ShowVisualizer": true, "MusicFolder": "file://" + Qt.application.arguments[Qt.application.arguments.length - 1] + "/../musicas", "MusicPlaylist": "", "MusicVolume": 60, "Shuffle": true, "RepeatCount": -1, "AutoplayMusic": false, "Normalize": true, "Crossfade": 0, "SmoothPause": true, "ResumePlayback": true, "LastTrack": "", "LastPos": 0, "CoverColors": true, "ShowLyrics": true, "LyricsOnline": false, "AccentColor": "#7fc4ff"})
+        property bool isPreview: true
+        property var configuration: ({
+            "VideoUrl": "file:///home/cambrith/Vídeos/wallpaper_final_1080p_respirando_v2.mp4",
+            "PlaybackRate": 1.0, "Brightness": 0.0, "Saturation": 0.0, "Blur": 0.0, "PauseWhenMaximized": true,
+            "Vignette": true, "VignetteStrength": 0.6, "TimeTint": true, "TintStrength": 1.0,
+            "Rain": false, "RainAmount": 60, "Grain": false, "GrainStrength": 0.06,
+            "MusicReactive": true, "MusicReactiveStrength": 0.65, "MusicReactiveMode": "teclado",
+            "FocusDim": 0.42, "FocusHidePlayer": true,
+            "ShowClock": true, "ClockPos": "livre", "ClockX": 0.049, "ClockY": 0.084, "ClockSize": 96, "ClockWeight": 200,
+            "ClockSeconds": false, "ClockShowDate": true, "ClockOpacity": 0.92, "Clock12h": false,
+            "ClockGreeting": false, "ClockDateFormat": "completa", "ClockDateCase": "inicial",
+            "ClockColor": "branco", "ClockShadow": true, "ClockAlign": "centro",
+            "ClockShowSystem": false, "ClockShowWeather": false, "WeatherCity": "",
+            "ShowPlayer": true, "PlayerStyle": "completo", "PlayerX": 0.764, "PlayerY": 0.218,
+            "PlayerHideWhenIdle": false, "ShowVisualizer": true,
+            "MusicFolder": "file:///home/cambrith/Músicas/Papel de Parede",
+            "MusicPlaylist": "", "MusicVolume": 60, "Shuffle": true, "RepeatCount": -1, "AutoplayMusic": false,
+            "Normalize": true, "Crossfade": 0, "SmoothPause": true, "ResumePlayback": true,
+            "LastTrack": "", "LastPos": 0, "CoverColors": true, "ShowLyrics": true, "LyricsOnline": false,
+            "MprisEnabled": true, "ShowPomodoro": true, "PomodoroFocusMin": 25, "PomodoroShortMin": 5, "PomodoroLongMin": 15,
+            "EqEnabled": true, "EqPreset": "graves", "EqBands": "5,3,0,1,2",
+            "ShowStats": true, "StatsStyle": "completo", "StatsX": 0.049, "StatsY": 0.64, "StatsInterval": 3,
+            "AccentColor": "#7fc4ff"
+        })
         function setConfig(k, v) { configuration[k] = v; }
     }
 
@@ -30,124 +58,141 @@ Window {
         id: layer
         wallpaper: fakeWallpaper
         function fakePlaying() {
-            music.name = "Slipknot - Duality";
-            const t = tracksAll.find(x => x.name.indexOf("Duality") >= 0);
-            if (t) music.url = t.url;
+            systemLine = "CPU 18% · RAM 60%";
+            stats.ready = true;
+            stats.cpu = 12;
+            stats.cpuGhz = 3.4;
+            stats.cpuTemp = 68;
+            stats.ram = 60;
+            stats.ramUsedGb = 9.3;
+            stats.ramTotalGb = 15.5;
+            stats.swap = 74;
+            stats.swapUsedGb = 11.9;
+            stats.swapTotalGb = 16.0;
+            stats.swapZram = true;
+            stats.disk = 56;
+            stats.diskFreeGb = 270;
+            stats.diskTemp = 43;
+            stats.netRxBps = 1468006;
+            stats.netTxBps = 122880;
+            stats.netName = "GERIT_5G";
+            stats.netType = "wifi";
+            stats.uptimeSec = 35040;
+            stats.uptimeText = "9h 44m";
+            stats.rxText = "1,4 MB/s";
+            stats.txText = "120 KB/s";
+            stats.bat = 60;
+            stats.batStatus = "Not charging";
+            const t = tracksAll.find(x => x.name.indexOf("In The End") >= 0) || tracksAll[0];
+            if (t) {
+                music.url = t.url;
+                music.name = t.name;
+            } else {
+                music.name = "Linkin Park - In The End";
+            }
             music.index = 0;
             music.playing = true;
-            music.pos = 83;
-            music.dur = 201;
+            music.pos = 42;
+            music.dur = 216;
+            music.bass = 0.75;
+            music.queue = tracksAll.slice(0, 2).map(x => x.url);
         }
     }
 
     property var volTip: null
-    property var dragPl: null
     property string out: Qt.application.arguments[Qt.application.arguments.length - 1]
-    property int step: 0
     function shot(name, next) {
         win.contentItem.grabToImage(r => { r.saveToFile(out + "/" + name + ".png"); next(); });
     }
     Timer {
-        interval: 1500; running: true
+        interval: 1600; running: true
         onTriggered: {
-            shot("0-ocioso", () => {
-                layer.fakePlaying();
-                // dica do botão de volume (simula o mouse parado em cima) para a foto 1
-                const tips = [];
-                const walk = it => { for (const c of it.children) { if (c.hasOwnProperty("armed")) tips.push(c); walk(c); } };
-                walk(layer);
-                win.volTip = tips.find(t => t.text.indexOf("Volume") === 0) || null;
-                if (win.volTip) win.volTip.armed = true;
-                first.start();   // espera a capa e as tags serem lidas
-            });
+            layer.fakePlaying();
+            first.start();
         }
     }
     Timer {
-        id: first; interval: 1200
+        id: first; interval: 1100
         onTriggered: {
-            const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
             shot("1-normal", () => {
-                if (win.volTip) win.volTip.armed = false;
                 const pl = layer.children.find(c => c.keyX === "PlayerX");
-                pl.openVolume();
-                volShot.start();
+                pl.cardMode = "pomodoro";
+                layer.pomoRunning = true;
+                layer.pomoSecondsLeft = 1452;
+                pomoShot.start();
             });
         }
     }
     Timer {
-        id: volShot; interval: 500
+        id: pomoShot; interval: 450
         onTriggered: {
-            const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
-            shot("1b-volume", () => {
-                layer.children.find(c => c.keyX === "PlayerX").volumeOsd = false;
+            shot("1c-pomodoro", () => {
+                const pl = layer.children.find(c => c.keyX === "PlayerX");
+                pl.cardMode = "queue";
+                queueShot.start();
+            });
+        }
+    }
+    Timer {
+        id: queueShot; interval: 450
+        onTriggered: {
+            shot("1e-fila", () => {
+                const pl = layer.children.find(c => c.keyX === "PlayerX");
+                pl.cardMode = "music";
+                layer.focusMode = true;
+                focusShot.start();
+            });
+        }
+    }
+    Timer {
+        id: focusShot; interval: 600
+        onTriggered: {
+            shot("1d-foco", () => {
+                layer.focusMode = false;
+                layer.pomoRunning = false;
+                const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
                 corner.open = true;
                 Qt.callLater(() => tmr.start());
             });
         }
     }
     Timer {
-        id: tmr; interval: 700
+        id: tmr; interval: 450
         property int n: 0
-        readonly property var secs: ["animacao", "efeitos", "relogio", "player", "musicas", "aparencia"]
+        readonly property var secs: ["relogio", "sistema"]
         onTriggered: {
             const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
-            const clock = layer.children.find(c => c.keyPreset === "ClockPos");
+            const panel = corner.children.find(c => c.hasOwnProperty("section"));
+            const flick = findFlick(panel);
             if (n === 0) { shot("2-canto", () => { corner.openPanel(); n++; start(); }); return; }
             if (n >= 1 && n <= secs.length) {
                 panelSection(secs[n - 1]);
-                Qt.callLater(() => shot("3-painel-" + secs[n - 1], () => { n++; start(); }));
+                if (flick) flick.contentY = 0;
+                n++;
+                delayShot.name = "3-painel-" + secs[n - 2];
+                delayShot.start();
                 return;
             }
             if (n === secs.length + 1) {
-                panelSection("musicas");
-                const panel = corner.children.find(c => c.hasOwnProperty("section"));
-                panel.children.find(c => c.hasOwnProperty("openFor")).openFor({ path: "/x/y.flac", title: "In The End", artist: "Linkin Park", album: "", list: "Foco", name: "In The End [Official HD Music Video] - Linkin Park" });
-                n++; interval: 900; start(); return;
-            }
-            if (n === secs.length + 2) {
-                shot("5-editor", () => { n++; start(); });
+                Qt.quit();
                 return;
             }
-            if (n === secs.length + 3) {
-                corner.panelOpen = false; corner.open = false; layer.editMode = true;
-                clock.lift(20, 20);
-                clock.moveTo(layer.width / 2 - clock.width / 2 + 20 + 5, 300);
-                console.log("guia vertical:", layer.guideV, "x do relógio:", clock.tx, "centro:", (layer.width - clock.width) / 2);
-                n++; interval = 1500; start(); return;
-            }
-            if (n === secs.length + 4) {
-                shot("4-arrastando", () => {
-                    clock.drop();
-                    layer.editMode = false;
-                    // player: segura, levanta e é arrastado para a direita; fotos durante o movimento
-                    const pl = layer.children.find(c => c.keyX === "PlayerX");
-                    pl.pressing = true;
-                    win.dragPl = pl;
-                    n++; interval = 120; start();
-                });
-                return;
-            }
-            const pl = win.dragPl;
-            const k = n - secs.length - 5;
-            if (k === 0) { shot("7-segurando", () => { pl.lift(100, 60); n++; interval = 300; start(); }); return; }
-            if (k === 1) { pl.moveTo(pl.x + 100 + 500, pl.y + 60 - 120); n++; interval = 90; start(); return; }
-            if (k === 2) { shot("8-movendo", () => { n++; interval = 700; start(); }); return; }
-            if (k === 3) { shot("9-levantado", () => { pl.drop(); n++; interval = 90; start(); }); return; }
-            if (k === 4) {
-                shot("10-assentando", () => {
-                    // simula arrastar a linha do tempo até 60%
-                    const all = [];
-                    const walk = it => { for (const c of it.children) { if (c.hasOwnProperty("dragging") && c.hasOwnProperty("frac")) all.push(c); walk(c); } };
-                    walk(pl);
-                    const sc = all[0];
-                    sc.dragging = true; sc.frac = 0.6;
-                    pl.music.command("preview", 0.6);
-                    n++; interval = 500; start();
-                });
-                return;
-            }
-            shot("11-tempo", () => Qt.quit());
+            Qt.quit();
         }
+    }
+    Timer {
+        id: delayShot; interval: 220
+        property string name: ""
+        onTriggered: shot(name, () => tmr.start())
+    }
+    function findFlick(item) {
+        if (!item) return null;
+        if (item.hasOwnProperty("contentY") && item.hasOwnProperty("contentHeight")) return item;
+        for (const c of item.children) {
+            const r = findFlick(c);
+            if (r) return r;
+        }
+        return null;
     }
     function panelSection(s) {
         const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));

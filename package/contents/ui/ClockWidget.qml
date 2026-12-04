@@ -1,4 +1,4 @@
-// Relógio grande com data, posicionável.
+// Relógio grande com data e linha discreta de clima/sistema, posicionável.
 import QtQuick
 
 Movable {
@@ -13,10 +13,18 @@ Movable {
     readonly property var cfg: host.cfg
     visible: cfg.ShowClock
 
-    // alinhamento do texto acompanha o lado da tela
-    readonly property int align: preset.endsWith("direita") ? Text.AlignRight : (preset.endsWith("centro") || preset === "centro" ? Text.AlignHCenter : Text.AlignLeft)
+    // alinhamento do texto (padrão centralizado para equilibrar hora e dia da semana)
+    readonly property string alignMode: cfg.ClockAlign || "centro"
+    readonly property int align: alignMode === "direita" ? Text.AlignRight
+        : (alignMode === "esquerda" ? Text.AlignLeft
+        : (alignMode === "centro" ? Text.AlignHCenter
+        : (preset.endsWith("direita") ? Text.AlignRight
+        : (preset.endsWith("centro") || preset === "centro" ? Text.AlignHCenter : Text.AlignLeft))))
 
-    width: Math.max(timeText.implicitWidth, dateText.implicitWidth, greetText.implicitWidth)
+    width: Math.max(timeText.implicitWidth,
+                    dateText.visible ? dateText.implicitWidth : 0,
+                    greetText.visible ? greetText.implicitWidth : 0,
+                    metaText.visible ? metaText.implicitWidth : 0)
     height: col.implicitHeight
 
     property date now: new Date()
@@ -40,6 +48,20 @@ Movable {
             return s.charAt(0).toUpperCase() + s.slice(1);   // só o dia da semana: "Quarta-feira, 3 de dezembro"
         return s;
     }
+    readonly property bool pomoInClock: host.focusMode && host.pomoRunning
+    readonly property string metaString: {
+        if (pomoInClock) {
+            const label = host.pomoPhase === "focus" ? "Foco" : "Pausa";
+            return `${label} · ${host.pomoFmt(host.pomoSecondsLeft)}`;
+        }
+        const parts = [];
+        if (cfg.ClockShowWeather && host.weatherLine !== "")
+            parts.push(host.weatherLine);
+        if (cfg.ClockShowSystem && host.systemLine !== "")
+            parts.push(host.systemLine);
+        return parts.join("   ·   ");
+    }
+
     Timer {
         // com segundos: 1x por segundo; sem: acorda só na virada do minuto
         interval: clock.cfg.ClockSeconds ? 1000 : (60000 - (Date.now() % 60000) + 50)
@@ -72,6 +94,8 @@ Movable {
         Text {
             width: parent.width
             horizontalAlignment: clock.align
+            lineHeight: timeText.lineHeight
+            lineHeightMode: timeText.lineHeightMode
             text: timeText.text
             color: "black"
             font: timeText.font
@@ -80,16 +104,26 @@ Movable {
             width: parent.width
             visible: dateText.visible
             horizontalAlignment: clock.align
+            topPadding: dateText.topPadding
             text: dateText.text
             color: "black"
             font: dateText.font
+        }
+        Text {
+            width: parent.width
+            visible: metaText.visible
+            horizontalAlignment: clock.align
+            topPadding: metaText.topPadding
+            text: metaText.text
+            color: "black"
+            font: metaText.font
         }
     }
 
     Column {
         id: col
         width: parent.width
-        spacing: 4
+        spacing: 2
         opacity: clock.cfg.ClockOpacity
 
         Text {
@@ -108,6 +142,8 @@ Movable {
             id: timeText
             width: parent.width
             horizontalAlignment: clock.align
+            lineHeight: 0.90
+            lineHeightMode: Text.ProportionalHeight
             text: clock.timeString
             color: clock.inkColor
             font.family: clock.host.theme.font
@@ -121,11 +157,26 @@ Movable {
             width: parent.width
             visible: clock.cfg.ClockShowDate
             horizontalAlignment: clock.align
+            topPadding: 4
+            font.letterSpacing: clock.cfg.ClockDateCase === "maiusculas" ? 1.8 : 0.35
             text: clock.dateString
-            font.letterSpacing: clock.cfg.ClockDateCase === "maiusculas" ? 1.6 : 0.4
-            color: clock.host.theme.inkDim
+            color: Qt.rgba(0.93, 0.95, 0.98, 0.80)
             font.family: clock.host.theme.font
-            font.pixelSize: Math.max(13, Math.round(clock.cfg.ClockSize * (clock.cfg.ClockDateCase === "maiusculas" ? 0.15 : 0.18)))
+            font.pixelSize: Math.max(14, Math.round(clock.cfg.ClockSize * (clock.cfg.ClockDateCase === "maiusculas" ? 0.145 : 0.175)))
+        }
+        Text {
+            id: metaText
+            width: parent.width
+            visible: clock.metaString !== ""
+            horizontalAlignment: clock.align
+            topPadding: 2
+            text: clock.metaString
+            color: clock.pomoInClock ? clock.host.theme.accent : Qt.rgba(0.93, 0.95, 0.98, 0.62)
+            font.family: clock.host.theme.font
+            font.pixelSize: Math.max(12, Math.round(clock.cfg.ClockSize * 0.145))
+            font.weight: clock.pomoInClock ? Font.Medium : Font.Normal
+            font.letterSpacing: 0.3
+            font.features: { "tnum": 1 }
         }
     }
 }

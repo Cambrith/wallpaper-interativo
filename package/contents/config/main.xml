@@ -23,6 +23,11 @@
     <entry name="RainAmount" type="Int"><default>60</default></entry>
     <entry name="Grain" type="Bool"><default>false</default></entry>
     <entry name="GrainStrength" type="Double"><default>0.06</default></entry>
+    <entry name="MusicReactive" type="Bool"><default>true</default></entry>
+    <entry name="MusicReactiveStrength" type="Double"><default>0.55</default></entry>
+    <entry name="MusicReactiveMode" type="String"><default>teclado</default></entry>
+    <entry name="FocusDim" type="Double"><default>0.42</default></entry>
+    <entry name="FocusHidePlayer" type="Bool"><default>true</default></entry>
 
     <!-- Relógio -->
     <entry name="ShowClock" type="Bool"><default>true</default></entry>
@@ -40,6 +45,10 @@
     <entry name="ClockDateCase" type="String"><default>inicial</default></entry>
     <entry name="ClockColor" type="String"><default>branco</default></entry>
     <entry name="ClockShadow" type="Bool"><default>true</default></entry>
+    <entry name="ClockAlign" type="String"><default>centro</default></entry>
+    <entry name="ClockShowSystem" type="Bool"><default>false</default></entry>
+    <entry name="ClockShowWeather" type="Bool"><default>false</default></entry>
+    <entry name="WeatherCity" type="String"><default></default></entry>
 
     <!-- Player de música -->
     <entry name="ShowPlayer" type="Bool"><default>true</default></entry>
@@ -67,6 +76,21 @@
     <entry name="CoverColors" type="Bool"><default>true</default></entry>
     <entry name="ShowLyrics" type="Bool"><default>true</default></entry>
     <entry name="LyricsOnline" type="Bool"><default>false</default></entry>
+    <entry name="MprisEnabled" type="Bool"><default>true</default></entry>
+    <entry name="ShowPomodoro" type="Bool"><default>true</default></entry>
+    <entry name="PomodoroFocusMin" type="Int"><default>25</default></entry>
+    <entry name="PomodoroShortMin" type="Int"><default>5</default></entry>
+    <entry name="PomodoroLongMin" type="Int"><default>15</default></entry>
+    <entry name="EqEnabled" type="Bool"><default>false</default></entry>
+    <entry name="EqPreset" type="String"><default>padrao</default></entry>
+    <entry name="EqBands" type="String"><default>0,0,0,0,0</default></entry>
+
+    <!-- Cartão do sistema -->
+    <entry name="ShowStats" type="Bool"><default>true</default></entry>
+    <entry name="StatsStyle" type="String"><default>completo</default></entry>
+    <entry name="StatsX" type="Double"><default>0.049</default></entry>
+    <entry name="StatsY" type="Double"><default>0.64</default></entry>
+    <entry name="StatsInterval" type="Int"><default>3</default></entry>
 
     <!-- Aparência dos controles -->
     <entry name="AccentColor" type="String"><default>#7fc4ff</default></entry>
