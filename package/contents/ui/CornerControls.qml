@@ -51,6 +51,14 @@ Item {
         onTriggered: if (!root.anyHovered && !root.panelOpen) root.open = false
     }
 
+    // ---------- fecha ajustes ao clicar fora do painel ----------
+    MouseArea {
+        anchors.fill: parent
+        enabled: root.panelOpen
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: root.panelOpen = false
+    }
+
     // ---------- área sensível do canto (não bloqueia cliques nos ícones) ----------
     Item {
         width: 110

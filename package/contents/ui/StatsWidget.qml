@@ -34,6 +34,50 @@ Movable {
         return t.accent;
     }
 
+    // dica flutuante ao passar o mouse no atalho do Monitor do Sistema
+    Rectangle {
+        id: monTip
+        readonly property bool active: (titleArea.containsMouse || monArea.containsMouse) && !sw.host.editMode
+        property bool armed: false
+        onActiveChanged: { if (active) tipDelay.restart(); else { tipDelay.stop(); armed = false; } }
+        Timer { id: tipDelay; interval: 280; onTriggered: monTip.armed = true }
+
+        z: 1000
+        x: titleArea.containsMouse ? 0 : Math.max(0, sw.width - width)
+        y: -height - 8 + (armed ? 0 : 4)
+        Behavior on y { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        opacity: armed ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 130 } }
+        width: tipCol.implicitWidth + 22
+        height: tipCol.implicitHeight + 14
+        radius: 10
+        color: Qt.rgba(0.03, 0.045, 0.08, 0.96)
+        border.width: 1
+        border.color: Qt.rgba(1, 1, 1, 0.10)
+
+        Column {
+            id: tipCol
+            anchors.centerIn: parent
+            spacing: 2
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Abrir Monitor do Sistema"
+                color: sw.t.ink
+                font.family: sw.t.font
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Processos, rede e sensores"
+                color: sw.t.inkDim
+                font.family: sw.t.font
+                font.pixelSize: 11
+            }
+        }
+    }
+
     Rectangle {
         id: card
         width: parent.width
