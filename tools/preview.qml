@@ -40,7 +40,7 @@ Window {
             "ClockSeconds": false, "ClockShowDate": true, "ClockOpacity": 0.92, "Clock12h": false,
             "ClockGreeting": false, "ClockDateFormat": "completa", "ClockDateCase": "inicial",
             "ClockColor": "branco", "ClockShadow": true, "ClockAlign": "centro",
-            "ClockShowSystem": false, "ClockShowWeather": false, "WeatherCity": "",
+            "ClockShowSystem": false, "ClockShowWeather": true, "WeatherCity": "Campinas",
             "ShowPlayer": true, "PlayerStyle": "completo", "PlayerX": 0.764, "PlayerY": 0.218,
             "PlayerHideWhenIdle": false, "ShowVisualizer": true,
             "MusicFolder": "file:///home/cambrith/Músicas/Papel de Parede",
@@ -60,6 +60,33 @@ Window {
         wallpaper: fakeWallpaper
         function fakePlaying() {
             systemLine = "CPU 18% · RAM 54%";
+            weather.ready = true;
+            weather.loading = false;
+            weather.cidade = "Campinas, São Paulo";
+            weather.temp = 23;
+            weather.feelsLike = 24;
+            weather.humidity = 76;
+            weather.windKmh = 14;
+            weather.desc = "Parcialmente nublado";
+            weather.icon = "weather-clouds-symbolic";
+            weather.rainLikely = true;
+            weather.rainShort = "Chuva às 17h (70%)";
+            weather.rainDetail = "Chance de chuva de 75% nas próximas 12h (pico às 18h)";
+            weather.hourly = [
+                { hora: "16h", temp: 24, prob: 35, icon: "weather-clouds-symbolic" },
+                { hora: "18h", temp: 22, prob: 75, icon: "weather-showers-symbolic" },
+                { hora: "20h", temp: 20, prob: 60, icon: "weather-showers-scattered-symbolic" },
+                { hora: "22h", temp: 19, prob: 25, icon: "weather-clouds-night-symbolic" },
+                { hora: "00h", temp: 18, prob: 15, icon: "weather-few-clouds-night-symbolic" },
+                { hora: "02h", temp: 17, prob: 10, icon: "weather-clear-night-symbolic" }
+            ];
+            weather.daily = [
+                { dia: "Sáb", min: 17, max: 24, prob: 75, icon: "weather-showers-symbolic", desc: "Chuva" },
+                { dia: "Dom", min: 16, max: 27, prob: 15, icon: "weather-few-clouds-symbolic", desc: "Poucas nuvens" },
+                { dia: "Seg", min: 17, max: 28, prob: 10, icon: "weather-clear-symbolic", desc: "Céu limpo" }
+            ];
+            weatherLine = "23°C · Chuva às 17h (70%)";
+            weatherStatus = "Campinas, São Paulo · 23°C · Chuva às 17h (70%)";
             libraryBytes = 50541363;
             heavyTrackCount = 2;
             originalsBytes = 50541363;
@@ -124,6 +151,16 @@ Window {
         id: first; interval: 1100
         onTriggered: {
             shot("1-normal", () => {
+                layer.weatherOpen = true;
+                weatherShot.start();
+            });
+        }
+    }
+    Timer {
+        id: weatherShot; interval: 320
+        onTriggered: {
+            shot("1f-clima-detalhes", () => {
+                layer.weatherOpen = false;
                 const pl = layer.children.find(c => c.keyX === "PlayerX");
                 pl.cardMode = "pomodoro";
                 layer.pomoRunning = true;

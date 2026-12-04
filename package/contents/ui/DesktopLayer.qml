@@ -18,15 +18,30 @@ Item {
 
     // modo "Organizar": widgets mostram contorno e podem ser arrastados sem segurar
     property bool editMode: false
+    onEditModeChanged: if (editMode) weatherOpen = false
     // modo "Foco": escurece levemente a tela e esconde controles desnecessários
     property bool focusMode: false
+    onFocusModeChanged: if (focusMode) weatherOpen = false
     function toggleFocus() { focusMode = !focusMode; }
+
+    // detalhe flutuante do clima (aberto ao clicar na pílula do relógio)
+    property bool weatherOpen: false
+    function toggleWeather() {
+        weatherOpen = !weatherOpen;
+        if (weatherOpen && !weather.ready && !weather.loading)
+            refreshWeather(false);
+    }
+    function openClockSettings() {
+        weatherOpen = false;
+        corner.openPanelAt("relogio");
+    }
 
     // linhas-guia exibidas enquanto um widget é arrastado (-1 = escondida)
     property real guideV: -1
     property real guideH: -1
 
     function openSettings() {
+        weatherOpen = false;
         corner.openPanel();
     }
 
@@ -284,6 +299,25 @@ Item {
     property string weatherLine: ""
     property string weatherStatus: ""
 
+    readonly property QtObject weather: QtObject {
+        property bool ready: false
+        property bool loading: false
+        property string cidade: ""
+        property int temp: 0
+        property int feelsLike: 0
+        property int humidity: 0
+        property int windKmh: 0
+        property string desc: ""
+        property string icon: "weather-few-clouds-symbolic"
+        property string rainShort: ""
+        property string rainDetail: ""
+        property bool rainLikely: false
+        property var hourly: []
+        property var daily: []
+        property int ts: 0
+        property bool stale: false
+    }
+
     function fmtSpeed(bps) {
         const b = Math.max(0, Number(bps) || 0);
         if (b >= 1048576) return (b / 1048576).toFixed(1).replace(".", ",") + " MB/s";
@@ -385,16 +419,36 @@ Item {
     function refreshWeather(force) {
         const city = String(cfg.WeatherCity || "").trim();
         if (!cfg.ClockShowWeather || !city) {
+            weather.ready = false;
+            weather.loading = false;
             weatherLine = "";
             weatherStatus = cfg.ClockShowWeather ? "Informe uma cidade acima" : "";
+            weatherOpen = false;
             return;
         }
+        weather.loading = true;
         weatherStatus = "Atualizando…";
         const args = force ? ["clima", city, "--forcar"] : ["clima", city];
         runScript(sistemaScript, args, r => {
+            layer.weather.loading = false;
             if (r && r.ok) {
-                layer.weatherLine = `${r.temp}°C · ${r.desc}`;
-                layer.weatherStatus = `${r.cidade || city} · ${layer.weatherLine}${r.stale ? " (cache)" : ""}`;
+                layer.weather.ready = true;
+                layer.weather.cidade = r.cidade || city;
+                layer.weather.temp = Number(r.temp || 0);
+                layer.weather.feelsLike = Number(r.feels_like !== undefined ? r.feels_like : r.temp || 0);
+                layer.weather.humidity = Number(r.humidity || 0);
+                layer.weather.windKmh = Number(r.wind_kmh || 0);
+                layer.weather.desc = r.desc || "";
+                layer.weather.icon = r.icon || "weather-few-clouds-symbolic";
+                layer.weather.rainShort = r.rain_short || r.desc || "";
+                layer.weather.rainDetail = r.rain_detail || "";
+                layer.weather.rainLikely = !!r.rain_likely;
+                layer.weather.hourly = Array.isArray(r.hourly) ? r.hourly : [];
+                layer.weather.daily = Array.isArray(r.daily) ? r.daily : [];
+                layer.weather.ts = Number(r.ts || 0);
+                layer.weather.stale = !!r.stale;
+                layer.weatherLine = `${layer.weather.temp}°C · ${layer.weather.rainShort || layer.weather.desc}`;
+                layer.weatherStatus = `${layer.weather.cidade} · ${layer.weather.temp}°C · ${layer.weather.rainShort}${layer.weather.stale ? " (cache)" : ""}`;
             } else {
                 layer.weatherStatus = (r && r.erro) || "Não foi possível obter o clima";
             }
@@ -402,7 +456,7 @@ Item {
     }
     Timer {
         id: weatherTimer
-        interval: 1800000
+        interval: 1200000
         repeat: true
         running: !!layer.cfg.ShowClock && !!layer.cfg.ClockShowWeather && String(layer.cfg.WeatherCity || "").trim() !== "" && !layer.wallpaper.isPreview
         onTriggered: layer.refreshWeather(false)
@@ -682,8 +736,17 @@ Item {
         target: layer.wallpaper
         function onDesktopVisibleChanged() {
             layer.sendSettings();
-            if (!layer.wallpaper.desktopVisible)
+            if (!layer.wallpaper.desktopVisible) {
                 layer.editMode = false;
+                layer.weatherOpen = false;
+            }
+        }
+    }
+    Connections {
+        target: corner
+        function onPanelOpenChanged() {
+            if (corner.panelOpen)
+                layer.weatherOpen = false;
         }
     }
 
@@ -1000,6 +1063,21 @@ Item {
     StatsWidget {
         id: statsWidget
         host: layer
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        z: 49
+        enabled: layer.weatherOpen
+        visible: layer.weatherOpen
+        onClicked: layer.weatherOpen = false
+    }
+
+    WeatherPopover {
+        id: weatherPopover
+        host: layer
+        anchorItem: clock
+        z: 50
     }
 
     CornerControls {

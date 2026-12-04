@@ -169,23 +169,70 @@ class TestSistema(unittest.TestCase):
     def test_wmo_mapping_and_clima_cache(self):
         self.assertEqual(sistema.wmo_desc(0), "Céu limpo")
         self.assertEqual(sistema.wmo_desc(95), "Tempestade")
+        self.assertEqual(sistema.wmo_icon(0, 1), "weather-clear-symbolic")
+        self.assertEqual(sistema.wmo_icon(0, 0), "weather-clear-night-symbolic")
+        self.assertEqual(sistema.wmo_icon(95, 1), "weather-storm-symbolic")
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp) / "clima.json"
+            # cache legado v1 deve ser ignorado para atualizar ao formato v2
+            cache.write_text(json.dumps({"campinas": {"temp": 19, "desc": "Nublado", "ts": time.time()}}))
             calls = []
 
             def fake_fetch(url):
                 calls.append(url)
                 if "geocoding-api" in url:
-                    return {"results": [{"name": "Campinas", "latitude": -22.9, "longitude": -47.0}]}
-                return {"current": {"temperature_2m": 24.4, "weather_code": 2}}
+                    return {
+                        "results": [
+                            {"name": "Campinas", "admin1": "Outro", "country_code": "PT", "latitude": 38.0, "longitude": -8.0},
+                            {"name": "Campinas", "admin1": "São Paulo", "country_code": "BR", "latitude": -22.9, "longitude": -47.0},
+                        ]
+                    }
+                self.assertIn("latitude=-22.9", url)
+                return {
+                    "current": {
+                        "time": "2026-12-04T15:00",
+                        "temperature_2m": 24.4,
+                        "apparent_temperature": 25.2,
+                        "relative_humidity_2m": 74,
+                        "wind_speed_10m": 13.6,
+                        "is_day": 1,
+                        "precipitation": 0.0,
+                        "weather_code": 2,
+                    },
+                    "hourly": {
+                        "time": [f"2026-12-04T{h:02d}:00" for h in range(15, 24)] + [f"2026-12-05T{h:02d}:00" for h in range(0, 6)],
+                        "temperature_2m": [24, 24, 23, 22, 21, 20, 19, 19, 18, 18, 17, 17, 17, 17, 17],
+                        "precipitation_probability": [20, 35, 70, 80, 60, 40, 20, 15, 10, 10, 10, 10, 10, 10, 10],
+                        "weather_code": [2, 2, 61, 63, 61, 3, 2, 2, 1, 1, 0, 0, 0, 0, 0],
+                    },
+                    "daily": {
+                        "time": ["2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"],
+                        "weather_code": [2, 61, 0, 3],
+                        "temperature_2m_max": [26.2, 24.1, 28.4, 25.0],
+                        "temperature_2m_min": [17.4, 16.8, 15.9, 17.2],
+                        "precipitation_probability_max": [80, 75, 10, 30],
+                    },
+                }
 
             r1 = sistema.cmd_clima("Campinas", cache_path=cache, fetch_fn=fake_fetch)
             self.assertTrue(r1["ok"])
             self.assertEqual(r1["temp"], 24)
+            self.assertEqual(r1["feels_like"], 25)
+            self.assertEqual(r1["humidity"], 74)
+            self.assertEqual(r1["wind_kmh"], 14)
             self.assertEqual(r1["desc"], "Parcialmente nublado")
+            self.assertEqual(r1["icon"], "weather-clouds-symbolic")
+            self.assertEqual(r1["cidade"], "Campinas, São Paulo")
+            self.assertTrue(r1["rain_likely"])
+            self.assertEqual(r1["rain_short"], "Chuva às 17h (70%)")
+            self.assertIn("80%", r1["rain_detail"])
+            self.assertEqual(len(r1["hourly"]), 6)
+            self.assertEqual(r1["hourly"][0]["hora"], "16h")
+            self.assertEqual(len(r1["daily"]), 3)
+            self.assertEqual(r1["daily"][0]["dia"], "Sáb")
             self.assertEqual(len(calls), 2)
 
-            # segunda chamada usa cache
+            # segunda chamada usa cache v2
             r2 = sistema.cmd_clima("campinas", cache_path=cache, fetch_fn=fake_fetch)
             self.assertTrue(r2.get("cache"))
             self.assertEqual(len(calls), 2)

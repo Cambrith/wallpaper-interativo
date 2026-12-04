@@ -8,6 +8,7 @@ Subcomandos (imprimem JSON de uma linha):
   abrir-monitor             abre o Monitor do Sistema do KDE (plasma-systemmonitor)
 """
 import argparse
+import datetime
 import json
 import os
 import re
@@ -23,7 +24,7 @@ UA = "CambrithWallpaper/1.0 (papel de parede local)"
 CACHE_DIR = Path.home() / ".cache" / "cambrith-wallpaper"
 CPU_CACHE = CACHE_DIR / "cpu.json"
 WEATHER_CACHE = CACHE_DIR / "clima.json"
-WEATHER_TTL = 1800
+WEATHER_TTL = 1200
 NET_NAME_TTL = 10.0
 NET_IGNORE_PREFIXES = ("lo", "virbr", "docker", "veth", "br-", "waydroid", "tun", "tap")
 
@@ -59,12 +60,129 @@ WMO_PT = {
 }
 
 
+PT_DAYS = ("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
+RAIN_CODES = {51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99}
+
+
 def wmo_desc(code):
     try:
         c = int(code)
     except (TypeError, ValueError):
         return "Variável"
     return WMO_PT.get(c, "Variável")
+
+
+def wmo_icon(code, is_day=1):
+    try:
+        c = int(code)
+    except (TypeError, ValueError):
+        c = -1
+    day = bool(is_day)
+    if c == 0:
+        return "weather-clear-symbolic" if day else "weather-clear-night-symbolic"
+    if c == 1:
+        return "weather-few-clouds-symbolic" if day else "weather-few-clouds-night-symbolic"
+    if c == 2:
+        return "weather-clouds-symbolic" if day else "weather-clouds-night-symbolic"
+    if c == 3:
+        return "weather-overcast-symbolic"
+    if c in (45, 48):
+        return "weather-fog-symbolic"
+    if c in (51, 53, 55, 56, 57, 61, 80):
+        return "weather-showers-scattered-symbolic"
+    if c in (63, 65, 66, 67, 81, 82):
+        return "weather-showers-symbolic"
+    if c in (71, 73, 75, 77, 85, 86):
+        return "weather-snow-symbolic"
+    if c in (95, 96, 99):
+        return "weather-storm-symbolic"
+    return "weather-few-clouds-symbolic" if day else "weather-few-clouds-night-symbolic"
+
+
+def _summarize_rain(cur, hourly, cur_time):
+    try:
+        cur_code = int(cur.get("weather_code"))
+    except (TypeError, ValueError):
+        cur_code = -1
+    cur_precip = float(cur.get("precipitation") or 0.0)
+    raining_now = cur_code in RAIN_CODES or cur_precip > 0.1
+
+    times = hourly.get("time") or []
+    probs = hourly.get("precipitation_probability") or []
+    codes = hourly.get("weather_code") or []
+
+    prefix = str(cur_time or "")[:13]
+    start = 0
+    if prefix and times:
+        for i, t in enumerate(times):
+            if str(t)[:13] >= prefix:
+                start = i
+                break
+
+    end = min(len(times), len(probs), start + 13)
+    max_prob = 0
+    max_hh = ""
+    first_rain = None
+    for i in range(start, end):
+        p = int(round(float(probs[i] or 0)))
+        c = -1
+        if i < len(codes):
+            try:
+                c = int(codes[i])
+            except (TypeError, ValueError):
+                c = -1
+        hh = str(times[i])[11:13]
+        if p >= max_prob:
+            max_prob = p
+            max_hh = hh
+        if first_rain is None and (p >= 50 or c in RAIN_CODES):
+            first_rain = (i, hh, p)
+
+    if raining_now:
+        if cur_code in (95, 96, 99):
+            short = "Tempestade agora"
+        elif cur_code in (65, 67, 82) or cur_precip >= 2.5:
+            short = "Chovendo forte agora"
+        else:
+            short = "Chovendo agora"
+        detail = (
+            f"{short} · chance de até {max_prob}% nas próximas horas"
+            if max_prob > 0
+            else f"{short} no momento"
+        )
+        return True, short, detail, start
+
+    if first_rain is not None:
+        idx, hh, prob = first_rain
+        show_prob = max(prob, max_prob if idx == start else prob)
+        short = (
+            f"Chuva prevista ({show_prob}%)"
+            if idx == start
+            else f"Chuva às {hh}h ({show_prob}%)"
+        )
+        detail = (
+            f"Chance de chuva de {max_prob}% nas próximas 12h (pico às {max_hh}h)"
+            if max_hh
+            else f"Chance de chuva de {max_prob}% nas próximas 12h"
+        )
+        return True, short, detail, start
+
+    if max_prob >= 30:
+        short = f"Chance de chuva ({max_prob}%)"
+        detail = (
+            f"Possibilidade leve a moderada ({max_prob}%) por volta das {max_hh}h"
+            if max_hh
+            else f"Possibilidade leve a moderada ({max_prob}%)"
+        )
+        return False, short, detail, start
+
+    short = "Sem previsão de chuva"
+    detail = (
+        f"Tempo firme nas próximas 12h (chance máx. {max_prob}%)"
+        if end > start
+        else "Sem previsão de chuva no momento"
+    )
+    return False, short, detail, start
 
 
 def _write_atomic(path, obj):
@@ -475,53 +593,129 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
     except (OSError, ValueError):
         cache = {}
     cached = cache.get(key)
-    if not force and cached and (now - cached.get("ts", 0)) < WEATHER_TTL:
-        return {
-            "ok": True,
-            "temp": cached["temp"],
-            "desc": cached["desc"],
-            "cidade": cached.get("cidade", city),
-            "ts": cached["ts"],
-            "cache": True,
-        }
+    if not force and cached and cached.get("v") == 2 and (now - cached.get("ts", 0)) < WEATHER_TTL:
+        return {"ok": True, **cached, "cache": True}
     try:
-        geo_url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
-            {"name": city, "count": 1, "language": "pt", "format": "json"}
-        )
-        geo = fetch_fn(geo_url)
-        results = geo.get("results") or []
+        def _geo_search(q):
+            url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
+                {"name": q, "count": 5, "language": "pt", "format": "json"}
+            )
+            return (fetch_fn(url) or {}).get("results") or []
+
+        results = _geo_search(city)
+        if not results and "," in city:
+            results = _geo_search(city.split(",")[0].strip())
         if not results:
             return {"ok": False, "erro": "Cidade não encontrada"}
-        place = results[0]
+
+        place = next((r for r in results if r.get("country_code") == "BR"), results[0])
         fc_url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(
             {
                 "latitude": place["latitude"],
                 "longitude": place["longitude"],
-                "current": "temperature_2m,weather_code",
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m",
+                "hourly": "temperature_2m,precipitation_probability,precipitation,weather_code",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "forecast_days": 4,
                 "timezone": "auto",
             }
         )
-        fc = fetch_fn(fc_url)
+        fc = fetch_fn(fc_url) or {}
         cur = fc.get("current") or {}
         if "temperature_2m" not in cur:
             return {"ok": False, "erro": "Sem dados de temperatura"}
+
+        hourly_raw = fc.get("hourly") or {}
+        daily_raw = fc.get("daily") or {}
+
         temp = round(float(cur["temperature_2m"]))
-        desc = wmo_desc(cur.get("weather_code"))
-        resolved = place.get("name") or city
-        entry = {"temp": temp, "desc": desc, "cidade": resolved, "ts": round(now)}
+        feels_like = round(float(cur.get("apparent_temperature", cur["temperature_2m"])))
+        humidity = round(float(cur.get("relative_humidity_2m", 0)))
+        wind_kmh = round(float(cur.get("wind_speed_10m", 0)))
+        is_day = 1 if int(cur.get("is_day", 1) or 0) else 0
+        code = cur.get("weather_code")
+        desc = wmo_desc(code)
+        icon = wmo_icon(code, is_day)
+
+        rain_likely, rain_short, rain_detail, start_idx = _summarize_rain(
+            cur, hourly_raw, cur.get("time")
+        )
+
+        h_times = hourly_raw.get("time") or []
+        h_temps = hourly_raw.get("temperature_2m") or []
+        h_probs = hourly_raw.get("precipitation_probability") or []
+        h_codes = hourly_raw.get("weather_code") or []
+        hourly_slots = []
+        for idx in range(start_idx + 1, min(len(h_times), start_idx + 13), 2):
+            t_str = str(h_times[idx])
+            hh = t_str[11:13]
+            try:
+                slot_day = 1 if 6 <= int(hh) < 18 else 0
+            except ValueError:
+                slot_day = is_day
+            hourly_slots.append(
+                {
+                    "hora": f"{hh}h",
+                    "temp": round(float(h_temps[idx])) if idx < len(h_temps) and h_temps[idx] is not None else temp,
+                    "prob": int(round(float(h_probs[idx] or 0))) if idx < len(h_probs) else 0,
+                    "icon": wmo_icon(h_codes[idx] if idx < len(h_codes) else code, slot_day),
+                }
+            )
+            if len(hourly_slots) >= 6:
+                break
+
+        d_times = daily_raw.get("time") or []
+        d_codes = daily_raw.get("weather_code") or []
+        d_max = daily_raw.get("temperature_2m_max") or []
+        d_min = daily_raw.get("temperature_2m_min") or []
+        d_probs = daily_raw.get("precipitation_probability_max") or []
+        daily_slots = []
+        for idx in range(1, min(len(d_times), 4)):
+            try:
+                day_obj = datetime.date.fromisoformat(str(d_times[idx])[:10])
+                dia_nome = PT_DAYS[day_obj.weekday()]
+            except ValueError:
+                dia_nome = str(d_times[idx])[:10]
+            d_code = d_codes[idx] if idx < len(d_codes) else code
+            daily_slots.append(
+                {
+                    "dia": dia_nome,
+                    "min": round(float(d_min[idx])) if idx < len(d_min) and d_min[idx] is not None else temp,
+                    "max": round(float(d_max[idx])) if idx < len(d_max) and d_max[idx] is not None else temp,
+                    "prob": int(round(float(d_probs[idx] or 0))) if idx < len(d_probs) else 0,
+                    "icon": wmo_icon(d_code, 1),
+                    "desc": wmo_desc(d_code),
+                }
+            )
+
+        name = place.get("name") or city
+        admin1 = place.get("admin1") or ""
+        resolved = f"{name}, {admin1}" if admin1 and admin1.casefold() != name.casefold() else name
+
+        entry = {
+            "v": 2,
+            "temp": temp,
+            "feels_like": feels_like,
+            "humidity": humidity,
+            "wind_kmh": wind_kmh,
+            "is_day": is_day,
+            "desc": desc,
+            "icon": icon,
+            "rain_likely": rain_likely,
+            "rain_short": rain_short,
+            "rain_detail": rain_detail,
+            "hourly": hourly_slots,
+            "daily": daily_slots,
+            "cidade": resolved,
+            "fonte": "Open-Meteo (ECMWF)",
+            "ts": round(now),
+        }
         cache[key] = entry
         _write_atomic(cache_path, cache)
         return {"ok": True, **entry}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        if cached:
-            return {
-                "ok": True,
-                "temp": cached["temp"],
-                "desc": cached["desc"],
-                "cidade": cached.get("cidade", city),
-                "ts": cached["ts"],
-                "stale": True,
-            }
+        if cached and cached.get("v") == 2:
+            return {"ok": True, **cached, "stale": True}
         return {"ok": False, "erro": "Sem conexão para atualizar o clima"}
 
 

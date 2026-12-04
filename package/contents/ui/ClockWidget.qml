@@ -1,5 +1,6 @@
-// Relógio grande com data e linha discreta de clima/sistema, posicionável.
+// Relógio grande com data, pílula clicável de clima/chuva e linha discreta do sistema.
 import QtQuick
+import org.kde.kirigami as Kirigami
 
 Movable {
     id: clock
@@ -24,7 +25,8 @@ Movable {
     width: Math.max(timeText.implicitWidth,
                     dateText.visible ? dateText.implicitWidth : 0,
                     greetText.visible ? greetText.implicitWidth : 0,
-                    metaText.visible ? metaText.implicitWidth : 0)
+                    metaText.visible ? metaText.implicitWidth : 0,
+                    weatherWrap.visible ? weatherPill.implicitWidth : 0)
     height: col.implicitHeight
 
     property date now: new Date()
@@ -49,17 +51,16 @@ Movable {
         return s;
     }
     readonly property bool pomoInClock: host.focusMode && host.pomoRunning
+    readonly property string weatherCity: String(cfg.WeatherCity || "").trim()
+    readonly property var w: host.weather
     readonly property string metaString: {
         if (pomoInClock) {
             const label = host.pomoPhase === "focus" ? "Foco" : "Pausa";
             return `${label} · ${host.pomoFmt(host.pomoSecondsLeft)}`;
         }
-        const parts = [];
-        if (cfg.ClockShowWeather && host.weatherLine !== "")
-            parts.push(host.weatherLine);
         if (cfg.ClockShowSystem && host.systemLine !== "")
-            parts.push(host.systemLine);
-        return parts.join("   ·   ");
+            return host.systemLine;
+        return "";
     }
 
     Timer {
@@ -163,6 +164,95 @@ Movable {
             color: Qt.rgba(0.93, 0.95, 0.98, 0.80)
             font.family: clock.host.theme.font
             font.pixelSize: Math.max(14, Math.round(clock.cfg.ClockSize * (clock.cfg.ClockDateCase === "maiusculas" ? 0.145 : 0.175)))
+        }
+        Item {
+            id: weatherWrap
+            width: parent.width
+            height: visible ? (weatherPill.height + 6) : 0
+            visible: !!clock.cfg.ClockShowWeather && !clock.pomoInClock
+
+            Rectangle {
+                id: weatherPill
+                y: 6
+                x: clock.align === Text.AlignLeft ? 0
+                   : (clock.align === Text.AlignRight ? Math.max(0, parent.width - width)
+                   : Math.round((parent.width - width) / 2))
+                implicitWidth: weatherRow.implicitWidth + 22
+                implicitHeight: 28
+                width: implicitWidth
+                height: implicitHeight
+                radius: 14
+                color: (pillArea.containsMouse || clock.host.weatherOpen)
+                    ? Qt.rgba(0.10, 0.14, 0.22, 0.78)
+                    : Qt.rgba(0.04, 0.06, 0.10, 0.56)
+                border.width: 1
+                border.color: clock.host.weatherOpen
+                    ? Qt.rgba(clock.host.theme.accent.r, clock.host.theme.accent.g, clock.host.theme.accent.b, 0.55)
+                    : (clock.w.ready && clock.w.rainLikely
+                        ? Qt.rgba(clock.host.theme.accent.r, clock.host.theme.accent.g, clock.host.theme.accent.b, 0.34)
+                        : Qt.rgba(1, 1, 1, 0.12))
+
+                Row {
+                    id: weatherRow
+                    anchors.centerIn: parent
+                    spacing: 7
+
+                    Kirigami.Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 15
+                        height: 15
+                        source: clock.weatherCity !== "" && clock.w.ready
+                            ? clock.w.icon
+                            : "weather-few-clouds-symbolic"
+                        isMask: true
+                        color: clock.w.ready && clock.w.rainLikely
+                            ? clock.host.theme.accent
+                            : (clock.weatherCity === "" ? clock.host.theme.inkDim : clock.host.theme.ink)
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: {
+                            if (clock.weatherCity === "")
+                                return "Configurar clima";
+                            if (clock.w.ready) {
+                                const seg = clock.w.rainShort || clock.w.desc;
+                                return `${clock.w.temp}°C · ${seg}`;
+                            }
+                            if (clock.w.loading)
+                                return "Carregando clima…";
+                            return clock.host.weatherStatus || "Clima indisponível";
+                        }
+                        color: clock.w.ready ? clock.host.theme.ink : clock.host.theme.inkDim
+                        font.family: clock.host.theme.font
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        font.features: { "tnum": 1 }
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: clock.weatherCity !== "" && clock.w.ready
+                        text: clock.host.weatherOpen ? "▴" : "▾"
+                        color: clock.host.theme.inkDim
+                        font.family: clock.host.theme.font
+                        font.pixelSize: 10
+                    }
+                }
+
+                MouseArea {
+                    id: pillArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (clock.weatherCity === "")
+                            clock.host.openClockSettings();
+                        else
+                            clock.host.toggleWeather();
+                    }
+                }
+            }
         }
         Text {
             id: metaText

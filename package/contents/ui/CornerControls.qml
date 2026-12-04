@@ -23,6 +23,12 @@ Item {
         panelOpen = true;
     }
 
+    function openPanelAt(sec) {
+        if (sec)
+            panel.section = sec;
+        openPanel();
+    }
+
     // fecha tudo se as janelas voltarem a cobrir a área de trabalho
     Connections {
         target: root.wp
