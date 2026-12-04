@@ -1,5 +1,5 @@
 /*
- * Painel de ajustes do papel de parede, dividido em seções.
+ * Painel de ajustes do papel de parede, dividido em 7 seções claras.
  * Tudo vale na hora e fica salvo na configuração do Plasma.
  *
  * Regras de layout: toda linha tem altura fixa, texto à esquerda (rótulo + descrição de
@@ -30,24 +30,25 @@ Rectangle {
     readonly property int fsDesc: 12
     readonly property int fsSmall: 11
 
-    property string section: "animacao"
+    property string section: "fundo"
     readonly property var sections: [
-        { id: "animacao", name: "Animação", icon: "camera-video-symbolic", desc: "Reprodução e ajustes de imagem do vídeo de fundo." },
-        { id: "efeitos", name: "Efeitos", icon: "weather-showers-symbolic", desc: "Camadas sutis por cima da animação." },
-        { id: "relogio", name: "Relógio", icon: "clock-symbolic", desc: "Hora, data, posição e estilo do relógio." },
-        { id: "player", name: "Player", icon: "media-playlist-play-symbolic", desc: "Aparência e comportamento do player de música." },
-        { id: "musicas", name: "Biblioteca", icon: "folder-music-symbolic", desc: "Pasta, playlists e dados de cada faixa." },
-        { id: "sistema", name: "Sistema", icon: "computer-symbolic", desc: "CPU, GPU, memória, swap, disco e rede." },
+        { id: "fundo", name: "Fundo", icon: "camera-video-symbolic", desc: "Vídeos de fundo, reprodução e ajustes de imagem." },
+        { id: "atmosfera", name: "Atmosfera", icon: "weather-showers-symbolic", desc: "Luz ambiente, efeitos reativos, clima visual e modo foco." },
+        { id: "relogio", name: "Relógio", icon: "clock-symbolic", desc: "Hora, data, informações extras, alinhamento e estilo." },
+        { id: "player", name: "Player", icon: "media-playlist-play-symbolic", desc: "Reprodução, sincronia de letras, Pomodoro e equalizador." },
+        { id: "musicas", name: "Biblioteca", icon: "folder-music-symbolic", desc: "Pasta, espaço em disco, playlists, organização e faixas." },
+        { id: "desempenho", name: "Desempenho", icon: "speedometer-symbolic", desc: "Cartão de CPU, GPU, memória, swap e disco." },
         { id: "aparencia", name: "Aparência", icon: "games-config-theme-symbolic", desc: "Organização dos widgets e cor de destaque." }
     ]
-    readonly property var current: sections.find(s => s.id === section)
+    readonly property var current: sections.find(s => s.id === section) || sections[0]
 
-    // criar playlist / editar faixa / busca e ordenação / equalizador
+    // estado auxiliar de biblioteca, busca e equalizador
     property string playlistMsg: ""
     property bool playlistMsgOk: true
     readonly property int pendingCount: host.tracksAll.filter(t => !t.complete).length
-    property string trackFilter: "todas"       // "todas", "incompletas"
+    property string trackFilter: "todas"       // "todas", "favoritas", "incompletas"
     property string trackSort: "nome"          // "nome", "artista", "album", "ano"
+    property int opusBitrate: 160
     readonly property var eqPresets: [
         { id: "padrao", name: "Padrão", bands: [0, 0, 0, 0, 0] },
         { id: "graves", name: "Graves", bands: [5, 3, 0, 1, 2] },
@@ -62,6 +63,9 @@ Rectangle {
         for (let i = 0; i < 5; i++)
             if (isFinite(parts[i])) out[i] = Math.max(-12, Math.min(12, Math.round(parts[i])));
         return out;
+    }
+    readonly property var playlistVideoMap: {
+        try { return JSON.parse(cfg.PlaylistVideos || "{}"); } catch (e) { return ({}); }
     }
     function setEqBand(idx, val) {
         const arr = eqBands.slice();
@@ -87,6 +91,8 @@ Rectangle {
             const album = it.album || "";
             if (trackFilter === "incompletas" && it.complete)
                 continue;
+            if (trackFilter === "favoritas" && !it.favorite)
+                continue;
             if (q !== "" && title.toLowerCase().indexOf(q) < 0
                 && artist.toLowerCase().indexOf(q) < 0
                 && album.toLowerCase().indexOf(q) < 0)
@@ -101,6 +107,7 @@ Rectangle {
                 album: it.album,
                 year: it.year,
                 complete: it.complete,
+                favorite: !!it.favorite,
                 list: it.list,
                 showTitle: title,
                 showArtist: artist
@@ -115,6 +122,7 @@ Rectangle {
         });
         return out;
     }
+
     function createPlaylist() {
         const n = newPlaylist.text.trim();
         if (!n)
@@ -133,12 +141,27 @@ Rectangle {
         return decodeURIComponent(String(url).replace("file://", "")).replace(/^\/home\/[^/]+/, "~");
     }
     function fileName(url) {
+        if (!url) return "Usar vídeo principal";
         const p = decodeURIComponent(String(url));
         return p.slice(p.lastIndexOf("/") + 1);
     }
+    function fmtMb(bytes) {
+        const mb = (Number(bytes) || 0) / 1048576;
+        return mb >= 100 ? Math.round(mb) + " MB" : mb.toFixed(1).replace(".", ",") + " MB";
+    }
+    function fmtOffset(sec) {
+        const v = Number(sec) || 0;
+        if (Math.abs(v) < 0.05) return "0,0 s";
+        return (v > 0 ? "+" : "") + v.toFixed(1).replace(".", ",") + " s";
+    }
+    function pickVideo(key, playlistName) {
+        videoDialog.targetKey = key;
+        videoDialog.targetPlaylist = playlistName || "";
+        videoDialog.open();
+    }
 
-    width: 780
-    height: Math.min(580, host.height - host.safeTop - 40)
+    width: 820
+    height: Math.min(620, host.height - host.safeTop - 40)
     radius: 22
     color: Qt.rgba(0.035, 0.05, 0.085, 0.93)
     border.width: 1
@@ -160,7 +183,7 @@ Rectangle {
         // ================= barra lateral =================
         Item {
             Layout.fillHeight: true
-            Layout.preferredWidth: 220
+            Layout.preferredWidth: 215
 
             Rectangle {
                 anchors.right: parent.right
@@ -199,7 +222,7 @@ Rectangle {
                         required property var modelData
                         readonly property bool sel: panel.section === modelData.id
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 40
+                        Layout.preferredHeight: 38
                         radius: 10
                         color: sel ? Qt.rgba(1, 1, 1, 0.08) : (navArea.containsMouse ? Qt.rgba(1, 1, 1, 0.04) : "transparent")
                         Behavior on color { ColorAnimation { duration: 120 } }
@@ -249,7 +272,7 @@ Rectangle {
                     Layout.rightMargin: 6
                     wrapMode: Text.WordWrap
                     lineHeight: 1.3
-                    text: "Segure e arraste o relógio ou o player para mudá-los de lugar."
+                    text: "Segure e arraste qualquer widget na área de trabalho para mudar de lugar."
                     color: panel.t.inkFaint
                     font.family: panel.t.font
                     font.pixelSize: panel.fsSmall
@@ -316,53 +339,95 @@ Rectangle {
                     width: flick.width - 56
                     currentIndex: panel.sections.findIndex(s => s.id === panel.section)
 
-                    // ===== Animação =====
+                    // ===== 1. Fundo =====
                     ColumnLayout {
                         spacing: 0
                         Group {
                             title: "Reprodução"
                             Row2 {
-                                label: "Animação"
-                                desc: panel.wp.userPausedVideo ? "Pausada" : "Em reprodução"
+                                label: "Animação de fundo"
+                                desc: panel.wp.userPausedVideo ? "Pausada manualmente" : "Em reprodução contínua"
                                 Pill { text: panel.wp.userPausedVideo ? "Retomar" : "Pausar"; onClicked: panel.wp.userPausedVideo = !panel.wp.userPausedVideo }
                             }
-                            ToggleRow { label: "Pausar com janela maximizada"; desc: "Economiza energia quando o fundo está coberto"; key: "PauseWhenMaximized" }
-                            SliderRow { label: "Velocidade"; key: "PlaybackRate"; from: 0.25; to: 2; step: 0.05; fmt: v => v.toFixed(2).replace(".", ",") + "×" }
+                            ToggleRow { label: "Pausar quando coberto por janela"; desc: "Economiza bateria e GPU quando você abre programas"; key: "PauseWhenMaximized" }
+                            SliderRow { label: "Velocidade do vídeo"; key: "PlaybackRate"; from: 0.25; to: 2; step: 0.05; fmt: v => v.toFixed(2).replace(".", ",") + "×" }
                         }
                         Group {
-                            title: "Imagem"
+                            title: "Vídeos de fundo"
+                            Row2 {
+                                label: "Troca automática"
+                                desc: "Escolha usar sempre um vídeo ou alternar por hora ou playlist"
+                                Segmented {
+                                    options: [{ v: "unico", t: "Vídeo único" }, { v: "hora", t: "Por hora" }, { v: "playlist", t: "Por playlist" }]
+                                    value: panel.cfg.VideoMode || "unico"
+                                    onPicked: v => panel.set("VideoMode", v)
+                                }
+                            }
+                            Row2 {
+                                label: "Vídeo principal"
+                                desc: panel.fileName(panel.cfg.VideoUrl)
+                                Pill { text: "Escolher…"; onClicked: panel.pickVideo("VideoUrl", "") }
+                            }
+                            Row2 {
+                                visible: panel.cfg.VideoMode === "hora"
+                                label: "Manhã (5h às 12h)"
+                                desc: panel.fileName(panel.cfg.VideoMorning)
+                                Pill { visible: !!panel.cfg.VideoMorning; text: "Limpar"; onClicked: panel.set("VideoMorning", "") }
+                                Pill { text: "Escolher…"; onClicked: panel.pickVideo("VideoMorning", "") }
+                            }
+                            Row2 {
+                                visible: panel.cfg.VideoMode === "hora"
+                                label: "Tarde (12h às 18h)"
+                                desc: panel.fileName(panel.cfg.VideoAfternoon)
+                                Pill { visible: !!panel.cfg.VideoAfternoon; text: "Limpar"; onClicked: panel.set("VideoAfternoon", "") }
+                                Pill { text: "Escolher…"; onClicked: panel.pickVideo("VideoAfternoon", "") }
+                            }
+                            Row2 {
+                                visible: panel.cfg.VideoMode === "hora"
+                                label: "Noite (18h às 5h)"
+                                desc: panel.fileName(panel.cfg.VideoNight)
+                                Pill { visible: !!panel.cfg.VideoNight; text: "Limpar"; onClicked: panel.set("VideoNight", "") }
+                                Pill { text: "Escolher…"; onClicked: panel.pickVideo("VideoNight", "") }
+                            }
+                            Repeater {
+                                model: panel.cfg.VideoMode === "playlist" ? panel.host.playlistNames : []
+                                delegate: Row2 {
+                                    required property string modelData
+                                    readonly property string assigned: panel.playlistVideoMap[modelData] || ""
+                                    label: "Playlist · " + modelData
+                                    desc: panel.fileName(assigned)
+                                    Pill { visible: assigned !== ""; text: "Limpar"; onClicked: panel.host.setPlaylistVideo(modelData, "") }
+                                    Pill { text: "Escolher…"; onClicked: panel.pickVideo("", modelData) }
+                                }
+                            }
+                        }
+                        Group {
+                            title: "Ajustes de imagem"
                             SliderRow { label: "Brilho"; key: "Brightness"; from: -0.6; to: 0.3; step: 0.02; fmt: v => (v > 0 ? "+" : "") + Math.round(v * 100) }
                             SliderRow { label: "Saturação"; key: "Saturation"; from: -1; to: 0.6; step: 0.05; fmt: v => (v > 0 ? "+" : "") + Math.round(v * 100) }
                             SliderRow { label: "Desfoque"; key: "Blur"; from: 0; to: 1; step: 0.05; fmt: v => v > 0 ? Math.round(v * 100) + "%" : "Desligado" }
                             Row2 {
                                 label: "Valores originais"
-                                desc: "Brilho, saturação, desfoque e velocidade"
+                                desc: "Restaura brilho, saturação, desfoque e velocidade"
                                 Pill { text: "Restaurar"; onClicked: { panel.set("Brightness", 0); panel.set("Saturation", 0); panel.set("Blur", 0); panel.set("PlaybackRate", 1); } }
-                            }
-                        }
-                        Group {
-                            title: "Vídeo"
-                            Row2 {
-                                label: "Arquivo de vídeo"
-                                desc: panel.fileName(panel.cfg.VideoUrl)
-                                Pill { text: "Escolher…"; onClicked: videoDialog.open() }
                             }
                         }
                     }
 
-                    // ===== Efeitos =====
+                    // ===== 2. Atmosfera =====
                     ColumnLayout {
                         spacing: 0
                         Group {
-                            title: "Luz e cor"
-                            ToggleRow { label: "Vinheta"; desc: "Escurece suavemente as bordas da tela"; key: "Vignette" }
-                            SliderRow { label: "Intensidade"; key: "VignetteStrength"; from: 0.1; to: 1; step: 0.05; fmt: v => Math.round(v * 100) + "%"; enabledIf: panel.cfg.Vignette }
-                            ToggleRow { label: "Tom conforme a hora"; desc: "Quente ao entardecer, frio à noite"; key: "TimeTint" }
-                            SliderRow { label: "Intensidade"; key: "TintStrength"; from: 0.2; to: 2; step: 0.1; fmt: v => Math.round(v * 100) + "%"; enabledIf: panel.cfg.TimeTint }
-                            ToggleRow { label: "Luz reagindo à música"; desc: "Teclado e ambiente pulsam suavemente com os graves"; key: "MusicReactive" }
-                            SliderRow { label: "Intensidade do grave"; key: "MusicReactiveStrength"; from: 0.1; to: 1; step: 0.05; fmt: v => Math.round(v * 100) + "%"; enabledIf: !!panel.cfg.MusicReactive }
+                            title: "Luz ambiente"
+                            ToggleRow { label: "Vinheta nas bordas"; desc: "Escurece suavemente os cantos da tela"; key: "Vignette" }
+                            SliderRow { label: "Força da vinheta"; key: "VignetteStrength"; from: 0.1; to: 1; step: 0.05; fmt: v => Math.round(v * 100) + "%"; enabledIf: panel.cfg.Vignette }
+                            ToggleRow { label: "Tom conforme a hora do dia"; desc: "Matiz quente ao entardecer e frio à noite"; key: "TimeTint" }
+                            SliderRow { label: "Intensidade do tom"; key: "TintStrength"; from: 0.2; to: 2; step: 0.1; fmt: v => Math.round(v * 100) + "%"; enabledIf: panel.cfg.TimeTint }
+                            ToggleRow { label: "Luz reagindo à música"; desc: "Teclado e ambiente pulsam suavemente no ritmo dos graves"; key: "MusicReactive" }
+                            SliderRow { label: "Intensidade do pulso"; key: "MusicReactiveStrength"; from: 0.1; to: 1; step: 0.05; fmt: v => Math.round(v * 100) + "%"; enabledIf: !!panel.cfg.MusicReactive }
                             Row2 {
-                                label: "Onde reage"
+                                label: "Área iluminada"
+                                desc: "Onde o brilho da música aparece"
                                 enabledIf: !!panel.cfg.MusicReactive
                                 Segmented {
                                     options: [{ v: "teclado", t: "Teclado" }, { v: "ambiente", t: "Ambiente" }, { v: "ambos", t: "Ambos" }]
@@ -372,56 +437,56 @@ Rectangle {
                             }
                         }
                         Group {
-                            title: "Atmosfera"
-                            ToggleRow { label: "Chuva"; desc: "Gotas finas caindo pela tela"; key: "Rain" }
-                            SliderRow { label: "Intensidade"; key: "RainAmount"; from: 15; to: 200; step: 5; integer: true; fmt: v => Math.round(v / 2) + "%"; enabledIf: panel.cfg.Rain }
-                            ToggleRow { label: "Grão de filme"; desc: "Textura sutil de cinema"; key: "Grain" }
-                            SliderRow { label: "Intensidade"; key: "GrainStrength"; from: 0.02; to: 0.2; step: 0.01; fmt: v => Math.round(v * 500) + "%"; enabledIf: panel.cfg.Grain }
+                            title: "Clima visual"
+                            ToggleRow { label: "Chuva na tela"; desc: "Gotas finas caindo em camada transparente"; key: "Rain" }
+                            SliderRow { label: "Volume da chuva"; key: "RainAmount"; from: 15; to: 200; step: 5; integer: true; fmt: v => Math.round(v / 2) + "%"; enabledIf: panel.cfg.Rain }
+                            ToggleRow { label: "Grão de filme"; desc: "Textura sutil de cinema sobre o vídeo"; key: "Grain" }
+                            SliderRow { label: "Intensidade do grão"; key: "GrainStrength"; from: 0.02; to: 0.2; step: 0.01; fmt: v => Math.round(v * 500) + "%"; enabledIf: panel.cfg.Grain }
                         }
                         Group {
                             title: "Modo foco"
-                            SliderRow { label: "Escurecimento"; key: "FocusDim"; from: 0.15; to: 0.75; step: 0.05; fmt: v => Math.round(v * 100) + "%" }
-                            ToggleRow { label: "Ocultar player no foco"; desc: "Mantém só o relógio e o timer visíveis durante o foco"; key: "FocusHidePlayer" }
+                            SliderRow { label: "Escurecimento da tela"; key: "FocusDim"; from: 0.15; to: 0.75; step: 0.05; fmt: v => Math.round(v * 100) + "%" }
+                            ToggleRow { label: "Ocultar cartões durante o foco"; desc: "Mantém apenas o relógio e o timer visíveis"; key: "FocusHidePlayer" }
                         }
                     }
 
-                    // ===== Relógio =====
+                    // ===== 3. Relógio =====
                     ColumnLayout {
                         spacing: 0
                         Group {
-                            title: "Exibição"
+                            title: "Hora"
                             ToggleRow { label: "Mostrar relógio"; key: "ShowClock" }
                             ToggleRow { label: "Mostrar segundos"; key: "ClockSeconds"; enabledIf: panel.cfg.ShowClock }
-                            ToggleRow { label: "Formato 12 horas"; desc: "Com AM e PM"; key: "Clock12h"; enabledIf: panel.cfg.ShowClock }
-                            ToggleRow { label: "Saudação"; desc: "Bom dia, boa tarde ou boa noite acima da hora"; key: "ClockGreeting"; enabledIf: panel.cfg.ShowClock }
+                            ToggleRow { label: "Formato 12 horas"; desc: "Exibe indicador AM / PM"; key: "Clock12h"; enabledIf: panel.cfg.ShowClock }
+                            ToggleRow { label: "Saudação acima da hora"; desc: "Mostra Bom dia, Boa tarde ou Boa noite"; key: "ClockGreeting"; enabledIf: panel.cfg.ShowClock }
                         }
                         Group {
                             title: "Data"
                             ToggleRow { label: "Mostrar data"; key: "ClockShowDate"; enabledIf: panel.cfg.ShowClock }
                             Row2 {
-                                label: "Formato"
+                                label: "Formato da data"
+                                desc: "Escolha quanto detalhe aparece na data"
                                 enabledIf: panel.cfg.ShowClock && panel.cfg.ClockShowDate
                                 Segmented {
-                                    options: [{ v: "completa", t: "Completa" }, { v: "curta", t: "Curta" }, { v: "ano", t: "Com ano" }]
+                                    options: [{ v: "completa", t: "Completa" }, { v: "curta", t: "Abreviada" }, { v: "ano", t: "Com ano" }]
                                     value: panel.cfg.ClockDateFormat
                                     onPicked: v => panel.set("ClockDateFormat", v)
                                 }
                             }
                             Row2 {
-                                label: "Dia da semana"
-                                desc: "Como as letras aparecem"
+                                label: "Maiúsculas e minúsculas"
+                                desc: "Controla a capitalização do texto da data"
                                 enabledIf: panel.cfg.ShowClock && panel.cfg.ClockShowDate
                                 Segmented {
-                                    options: [{ v: "inicial", t: "Quarta" }, { v: "minusculas", t: "quarta" }, { v: "maiusculas", t: "QUARTA" }]
+                                    options: [{ v: "inicial", t: "Só inicial" }, { v: "minusculas", t: "Minúsculas" }, { v: "maiusculas", t: "MAIÚSCULAS" }]
                                     value: panel.cfg.ClockDateCase
                                     onPicked: v => panel.set("ClockDateCase", v)
                                 }
                             }
                         }
                         Group {
-                            title: "Abaixo da data"
-                            ToggleRow { label: "Uso do computador"; desc: "CPU, memória e bateria em 1 linha (100% local)"; key: "ClockShowSystem"; enabledIf: panel.cfg.ShowClock }
-                            ToggleRow { label: "Clima"; desc: "Open-Meteo (gratuito, sem conta). Envia só o nome da cidade."; key: "ClockShowWeather"; enabledIf: panel.cfg.ShowClock }
+                            title: "Informações extras abaixo da data"
+                            ToggleRow { label: "Clima atual"; desc: "Consulta Open-Meteo sem conta; envia apenas o nome da cidade"; key: "ClockShowWeather"; enabledIf: panel.cfg.ShowClock }
                             Item {
                                 visible: !!panel.cfg.ClockShowWeather && !!panel.cfg.ShowClock
                                 Layout.fillWidth: true
@@ -432,7 +497,7 @@ Rectangle {
                                     x: 16
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width - 32 - weatherBtn.width - 10
-                                    placeholderText: "Cidade (ex.: São Paulo)"
+                                    placeholderText: "Nome da cidade (ex.: São Paulo)"
                                     text: panel.cfg.WeatherCity || ""
                                     onTextEdited: panel.set("WeatherCity", text)
                                     onAccepted: panel.host.refreshWeather(true)
@@ -465,16 +530,13 @@ Rectangle {
                                     font.pixelSize: panel.fsDesc
                                 }
                             }
+                            ToggleRow { label: "Resumo de CPU e RAM abaixo da data"; desc: "Linha discreta extra, opcional além do cartão de Desempenho"; key: "ClockShowSystem"; enabledIf: panel.cfg.ShowClock }
                         }
                         Group {
-                            title: "Posição"
-                            PositionPicker { key: "ClockPos" }
-                        }
-                        Group {
-                            title: "Estilo"
-                            SliderRow { label: "Tamanho"; key: "ClockSize"; from: 48; to: 180; step: 4; integer: true; fmt: v => Math.round(v) + " px" }
+                            title: "Estilo e alinhamento"
+                            SliderRow { label: "Tamanho da fonte"; key: "ClockSize"; from: 48; to: 180; step: 4; integer: true; fmt: v => Math.round(v) + " px" }
                             Row2 {
-                                label: "Espessura"
+                                label: "Espessura dos números"
                                 Segmented {
                                     options: [{ v: 200, t: "Fina" }, { v: 400, t: "Regular" }, { v: 700, t: "Negrito" }]
                                     value: panel.cfg.ClockWeight
@@ -482,7 +544,7 @@ Rectangle {
                                 }
                             }
                             Row2 {
-                                label: "Cor"
+                                label: "Cor dos números"
                                 Segmented {
                                     options: [{ v: "branco", t: "Branco" }, { v: "destaque", t: "Cor de destaque" }]
                                     value: panel.cfg.ClockColor
@@ -490,57 +552,60 @@ Rectangle {
                                 }
                             }
                             Row2 {
-                                label: "Alinhamento"
-                                desc: "Alinhamento da hora e do dia da semana"
+                                label: "Alinhamento do texto"
+                                desc: "Alinhamento entre a hora, a data e o texto abaixo"
                                 Segmented {
                                     options: [{ v: "esquerda", t: "Esquerda" }, { v: "centro", t: "Centro" }, { v: "direita", t: "Direita" }]
                                     value: panel.cfg.ClockAlign || "centro"
                                     onPicked: v => panel.set("ClockAlign", v)
                                 }
                             }
-                            ToggleRow { label: "Sombra suave"; desc: "Ajuda a ler sobre partes claras do vídeo"; key: "ClockShadow" }
+                            ToggleRow { label: "Sombra suave"; desc: "Melhora a leitura sobre partes claras do vídeo"; key: "ClockShadow" }
                             SliderRow { label: "Opacidade"; key: "ClockOpacity"; from: 0.3; to: 1; step: 0.02; fmt: v => Math.round(v * 100) + "%" }
+                        }
+                        Group {
+                            title: "Posição na tela"
+                            PositionPicker { key: "ClockPos" }
                         }
                     }
 
-                    // ===== Player =====
+                    // ===== 4. Player =====
                     ColumnLayout {
                         spacing: 0
                         Group {
-                            title: "Exibição"
-                            ToggleRow { label: "Mostrar player"; desc: "A música continua tocando com ele oculto"; key: "ShowPlayer" }
+                            title: "Aparência do cartão"
+                            ToggleRow { label: "Mostrar player"; desc: "A música continua tocando mesmo se o cartão estiver oculto"; key: "ShowPlayer" }
                             Row2 {
-                                label: "Estilo"
+                                label: "Tamanho do cartão"
                                 Segmented {
                                     options: [{ v: "completo", t: "Completo" }, { v: "compacto", t: "Compacto" }]
                                     value: panel.cfg.PlayerStyle
                                     onPicked: v => panel.set("PlayerStyle", v)
                                 }
                             }
-                            ToggleRow { label: "Visualizador de áudio"; desc: "Barras que reagem à música"; key: "ShowVisualizer" }
-                            ToggleRow { label: "Letra sincronizada"; desc: "Mostra a linha cantada sobre as barras, quando a música tem letra"; key: "ShowLyrics" }
-                            ToggleRow { label: "Cores da capa"; desc: "O player assume a cor do álbum que está tocando"; key: "CoverColors" }
-                            ToggleRow { label: "Ocultar quando parado"; desc: "Aparece só enquanto a música toca"; key: "PlayerHideWhenIdle" }
+                            ToggleRow { label: "Visualizador de áudio"; desc: "Barras ao vivo que acompanham a música"; key: "ShowVisualizer" }
+                            ToggleRow { label: "Letra sincronizada"; desc: "Exibe a linha cantada sobre o visualizador"; key: "ShowLyrics" }
+                            ToggleRow { label: "Cores da capa"; desc: "Botões e linha do tempo assumem a cor do álbum"; key: "CoverColors" }
+                            ToggleRow { label: "Ocultar quando parado"; desc: "Mostra o player apenas enquanto há música tocando"; key: "PlayerHideWhenIdle" }
                         }
                         Group {
-                            title: "Reprodução"
+                            title: "Reprodução e integração"
                             SliderRow { label: "Volume"; key: "MusicVolume"; from: 0; to: 100; step: 1; integer: true; fmt: v => Math.round(v) + "%" }
-                            ToggleRow { label: "Volume uniforme"; desc: "Todas as faixas no mesmo volume (-14 LUFS, como no Spotify)"; key: "Normalize" }
+                            ToggleRow { label: "Volume uniforme (-14 LUFS)"; desc: "Iguala o volume entre faixas diferentes"; key: "Normalize" }
                             Row2 {
                                 label: "Transição entre faixas"
-                                desc: "Mistura o fim de uma com o começo da outra"
+                                desc: "Mistura o fim de uma música com o início da próxima"
                                 Segmented {
                                     options: [{ v: 0, t: "Sem pausa" }, { v: 3, t: "3 s" }, { v: 6, t: "6 s" }, { v: 10, t: "10 s" }]
                                     value: panel.cfg.Crossfade
                                     onPicked: v => panel.set("Crossfade", v)
                                 }
                             }
-                            ToggleRow { label: "Pausa suave"; desc: "Pausar, tocar e pular com fade curto, sem estalo"; key: "SmoothPause" }
-                            ToggleRow { label: "Continuar de onde parou"; desc: "Ao reiniciar, a última música volta na mesma posição"; key: "ResumePlayback" }
+                            ToggleRow { label: "Pausa e pulo suaves"; desc: "Fade curto para evitar cortes secos"; key: "SmoothPause" }
+                            ToggleRow { label: "Continuar de onde parou"; desc: "Ao reiniciar, prepara a última faixa na mesma posição"; key: "ResumePlayback" }
                             ToggleRow { label: "Ordem aleatória"; key: "Shuffle" }
                             Row2 {
                                 label: "Repetir faixa atual"
-                                desc: "Também pelo botão de repetir no player"
                                 Segmented {
                                     options: [{ v: 0, t: "Não" }, { v: 1, t: "1×" }, { v: 2, t: "2×" }, { v: 3, t: "3×" }, { v: 5, t: "5×" }, { v: -1, t: "∞" }]
                                     value: panel.cfg.RepeatCount
@@ -548,13 +613,26 @@ Rectangle {
                                 }
                             }
                             ToggleRow { label: "Tocar ao iniciar a sessão"; key: "AutoplayMusic" }
-                            ToggleRow { label: "Teclas de mídia e Plasma (MPRIS)"; desc: "Controla pelo teclado, barra do Plasma, tela de bloqueio e KDE Connect"; key: "MprisEnabled" }
+                            ToggleRow { label: "Teclas de mídia e Plasma (MPRIS)"; desc: "Controla pelo teclado, barra do Plasma, bloqueio e KDE Connect"; key: "MprisEnabled" }
+                        }
+                        Group {
+                            title: "Sincronia de letras"
+                            Row2 {
+                                label: panel.host.music.url !== "" ? ("Deslocamento · " + panel.fmtOffset(panel.host.currentLyricOffset)) : "Nenhuma faixa carregada"
+                                desc: panel.host.music.url !== ""
+                                    ? (panel.host.music.info.title || "Faixa atual") + " · positivo adianta, negativo atrasa"
+                                    : "Toque ou selecione uma música para ajustar a sincronia da letra"
+                                enabledIf: panel.host.music.url !== ""
+                                Pill { text: "−0,5 s"; onClicked: panel.host.adjustLyricOffset(-0.5) }
+                                Pill { text: "Zerar"; onClicked: panel.host.resetLyricOffset() }
+                                Pill { text: "+0,5 s"; onClicked: panel.host.adjustLyricOffset(0.5) }
+                            }
                         }
                         Group {
                             title: "Pomodoro"
-                            ToggleRow { label: "Timer integrado no player"; desc: "Mostra o botão do Pomodoro no cartão do player"; key: "ShowPomodoro" }
+                            ToggleRow { label: "Timer integrado no player"; desc: "Mostra o ícone do cronômetro no canto do cartão"; key: "ShowPomodoro" }
                             Row2 {
-                                label: "Tempo de foco"
+                                label: "Duração do foco"
                                 enabledIf: !!panel.cfg.ShowPomodoro
                                 Segmented {
                                     options: [{ v: 15, t: "15 min" }, { v: 25, t: "25 min" }, { v: 45, t: "45 min" }, { v: 50, t: "50 min" }]
@@ -573,8 +651,8 @@ Rectangle {
                             }
                         }
                         Group {
-                            title: "Equalizador"
-                            ToggleRow { label: "Equalizador de 5 bandas"; desc: "Graves, médios e agudos com proteção contra distorção"; key: "EqEnabled" }
+                            title: "Equalizador de 5 bandas"
+                            ToggleRow { label: "Ativar equalizador"; desc: "Graves, médios e agudos com proteção contra distorção"; key: "EqEnabled" }
                             Item {
                                 Layout.fillWidth: true
                                 implicitHeight: eqPresetFlow.implicitHeight + 24
@@ -691,10 +769,10 @@ Rectangle {
                             }
                         }
                         Group {
-                            title: "Posição"
+                            title: "Posição na tela"
                             Row2 {
                                 label: "Mudar de lugar"
-                                desc: "Segure o player e arraste"
+                                desc: "Segure e arraste o player livremente"
                                 Pill { text: "Organizar"; accent: true; onClicked: panel.editRequested() }
                             }
                             Row2 {
@@ -704,16 +782,40 @@ Rectangle {
                         }
                     }
 
-                    // ===== Biblioteca =====
+                    // ===== 5. Biblioteca =====
                     ColumnLayout {
                         spacing: 0
                         Group {
-                            title: "Pasta"
+                            title: "Pasta e espaço em disco"
                             Row2 {
                                 label: panel.pathLabel(panel.cfg.MusicFolder)
-                                desc: `${panel.host.tracksAll.length} ${panel.host.tracksAll.length === 1 ? "música" : "músicas"}  ·  ${panel.host.playlistInfo.length} ${panel.host.playlistInfo.length === 1 ? "playlist" : "playlists"}  ·  novas aparecem sozinhas`
+                                desc: `${panel.host.tracksAll.length} ${panel.host.tracksAll.length === 1 ? "música" : "músicas"} · ${panel.fmtMb(panel.host.libraryBytes)} · ${panel.host.playlistInfo.length} ${panel.host.playlistInfo.length === 1 ? "playlist" : "playlists"}`
                                 Pill { text: "Abrir"; onClicked: Qt.openUrlExternally(panel.cfg.MusicFolder) }
                                 Pill { text: "Alterar…"; onClicked: folderDialog.open() }
+                            }
+                            Row2 {
+                                label: "Otimizar espaço (Opus)"
+                                desc: panel.host.heavyTrackCount > 0
+                                    ? `${panel.host.heavyTrackCount} ${panel.host.heavyTrackCount === 1 ? "faixa pesada" : "faixas pesadas"} (FLAC/WAV) · reduz ~85% mantendo qualidade`
+                                    : "Todas as faixas já estão em formato leve"
+                                enabledIf: !panel.host.libraryBusy && panel.host.heavyTrackCount > 0
+                                Segmented {
+                                    options: [{ v: 128, t: "128k" }, { v: 160, t: "160k" }]
+                                    value: panel.opusBitrate
+                                    onPicked: v => panel.opusBitrate = v
+                                }
+                                Pill {
+                                    accent: true
+                                    text: panel.host.libraryBusy ? "Convertendo…" : "Otimizar"
+                                    onClicked: panel.host.optimizeLibrary(panel.opusBitrate, false)
+                                }
+                            }
+                            Row2 {
+                                visible: panel.host.originalsBytes > 0
+                                label: "Cópias originais (.originais)"
+                                desc: `${panel.fmtMb(panel.host.originalsBytes)} guardados de backup após otimizar/editar`
+                                enabledIf: !panel.host.libraryBusy
+                                Pill { text: "Limpar cópias"; onClicked: panel.host.cleanOriginals() }
                             }
                         }
                         Group {
@@ -728,15 +830,21 @@ Rectangle {
                                     width: parent.width - 32
                                     spacing: 8
                                     Pill {
-                                        text: "Todas  ·  " + panel.host.tracksAll.length
+                                        text: "Todas · " + panel.host.tracksAll.length
                                         accent: panel.host.activeList === ""
                                         onClicked: panel.wp.setConfig("MusicPlaylist", "")
+                                    }
+                                    Pill {
+                                        visible: panel.host.favoriteCount > 0
+                                        text: "Favoritas · " + panel.host.favoriteCount
+                                        accent: panel.host.activeList === "__favoritas__"
+                                        onClicked: panel.wp.setConfig("MusicPlaylist", "__favoritas__")
                                     }
                                     Repeater {
                                         model: panel.host.playlistInfo
                                         delegate: Pill {
                                             required property var modelData
-                                            text: modelData.name + "  ·  " + modelData.count
+                                            text: modelData.name + " · " + modelData.count
                                             accent: panel.host.activeList === modelData.name
                                             onClicked: panel.wp.setConfig("MusicPlaylist", modelData.name)
                                         }
@@ -780,7 +888,7 @@ Rectangle {
                                     wrapMode: Text.WordWrap
                                     lineHeight: 1.3
                                     text: panel.playlistMsg !== "" ? panel.playlistMsg
-                                        : "Cada subpasta da pasta de músicas é uma playlist. Criar uma pasta no gerenciador de arquivos funciona do mesmo jeito."
+                                        : "Cada subpasta da pasta de músicas é uma playlist. Você também pode criar pastas direto no gerenciador de arquivos."
                                     color: panel.playlistMsg !== "" && !panel.playlistMsgOk ? "#ff9a8a" : panel.t.inkDim
                                     font.family: panel.t.font
                                     font.pixelSize: panel.fsDesc
@@ -788,11 +896,11 @@ Rectangle {
                             }
                         }
                         Group {
-                            title: "Dados das músicas"
+                            title: "Organização em lote"
                             Row2 {
                                 label: "Capas, álbuns e artistas"
                                 desc: panel.host.organizeStatus !== "" ? panel.host.organizeStatus
-                                    : (panel.pendingCount > 0 ? `${panel.pendingCount} ${panel.pendingCount === 1 ? "faixa incompleta" : "faixas incompletas"}  ·  busca automática ou lápis em cada faixa`
+                                    : (panel.pendingCount > 0 ? `${panel.pendingCount} ${panel.pendingCount === 1 ? "faixa incompleta" : "faixas incompletas"} · busca oficial no MusicBrainz`
                                                               : "Todas as faixas estão completas")
                                 Pill {
                                     accent: true
@@ -802,17 +910,40 @@ Rectangle {
                                     onClicked: panel.host.organize()
                                 }
                             }
+                            Row2 {
+                                label: "Agrupar faixas soltas em pastas"
+                                desc: "Move arquivos da raiz para subpastas pelas tags das músicas"
+                                enabledIf: !panel.host.libraryBusy && panel.host.tracksAll.length > 0
+                                Pill { text: "Por artista"; onClicked: panel.host.groupLibrary("artista") }
+                                Pill { text: "Por álbum"; onClicked: panel.host.groupLibrary("album") }
+                            }
+                            Item {
+                                visible: panel.host.libraryActionMsg !== ""
+                                Layout.fillWidth: true
+                                implicitHeight: libActTxt.implicitHeight + 22
+                                Divider { target: parent }
+                                Text {
+                                    id: libActTxt
+                                    x: 16; y: 11
+                                    width: parent.width - 32
+                                    wrapMode: Text.WordWrap
+                                    text: panel.host.libraryActionMsg
+                                    color: panel.t.accent
+                                    font.family: panel.t.font
+                                    font.pixelSize: panel.fsDesc
+                                }
+                            }
                         }
                         Group {
                             title: "Letras"
                             ToggleRow {
                                 label: "Buscar letras sincronizadas"
-                                desc: "No LRCLIB (gratuito, sem conta). Envia só artista, título e álbum."
+                                desc: "Consulta LRCLIB sem conta; envia só artista, título e álbum"
                                 key: "LyricsOnline"
                             }
                             Row2 {
                                 label: "Letras próprias"
-                                desc: "Arquivo .lrc com o mesmo nome da música, ao lado dela"
+                                desc: "Coloque um arquivo .lrc com o mesmo nome da música ao lado dela"
                             }
                         }
                         Group {
@@ -889,7 +1020,8 @@ Rectangle {
                             }
                         }
                         Group {
-                            title: panel.host.activeList ? "Faixas  ·  " + panel.host.activeList : "Faixas"
+                            title: panel.host.activeList === "__favoritas__" ? "Faixas · Favoritas"
+                                 : (panel.host.activeList ? "Faixas · " + panel.host.activeList : "Faixas")
                             Item {
                                 visible: panel.host.playlist.count > 0
                                 Layout.fillWidth: true
@@ -936,6 +1068,12 @@ Rectangle {
                                         onClicked: panel.trackFilter = "todas"
                                     }
                                     Pill {
+                                        visible: panel.host.favoriteCount > 0
+                                        text: "Favoritas"
+                                        accent: panel.trackFilter === "favoritas"
+                                        onClicked: panel.trackFilter = "favoritas"
+                                    }
+                                    Pill {
                                         visible: panel.pendingCount > 0
                                         text: "Incompletas"
                                         accent: panel.trackFilter === "incompletas"
@@ -962,7 +1100,7 @@ Rectangle {
                                     lineHeight: 1.3
                                     text: panel.host.playlist.count > 0
                                         ? "Nenhuma faixa corresponde à busca ou ao filtro."
-                                        : (panel.host.tracksAll.length ? "Esta playlist ainda não tem faixas. Use o lápis em uma faixa de “Todas” para movê-la para cá."
+                                        : (panel.host.tracksAll.length ? "Esta playlist ainda não tem faixas. Use o lápis em uma faixa para movê-la para cá."
                                                                       : "Nenhuma música ainda. Salve arquivos MP3, FLAC, OGG, OPUS, M4A ou WAV na pasta e eles aparecem aqui.")
                                     color: panel.t.inkDim
                                     font.family: panel.t.font
@@ -1021,7 +1159,7 @@ Rectangle {
                                     Column {
                                         anchors.left: trNum.right
                                         anchors.leftMargin: 14
-                                        anchors.right: badge.visible ? badge.left : queueBtn.left
+                                        anchors.right: badge.visible ? badge.left : favBtn.left
                                         anchors.rightMargin: 10
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: 2
@@ -1045,7 +1183,7 @@ Rectangle {
                                     }
                                     Rectangle {
                                         id: badge
-                                        anchors.right: queueBtn.left
+                                        anchors.right: favBtn.left
                                         anchors.rightMargin: 6
                                         anchors.verticalCenter: parent.verticalCenter
                                         visible: !tr.modelData.complete
@@ -1062,6 +1200,15 @@ Rectangle {
                                             font.pixelSize: 10
                                             font.weight: Font.Medium
                                         }
+                                    }
+                                    RoundIcon {
+                                        id: favBtn
+                                        anchors.right: queueBtn.left
+                                        anchors.rightMargin: 2
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        icon: "emblem-favorite-symbolic"
+                                        iconColor: tr.modelData.favorite ? panel.t.accent : panel.t.inkDim
+                                        onClicked: panel.host.toggleFavorite(tr.modelData.fileUrl)
                                     }
                                     RoundIcon {
                                         id: queueBtn
@@ -1084,15 +1231,14 @@ Rectangle {
                         }
                     }
 
-                    // ===== Sistema =====
+                    // ===== 6. Desempenho =====
                     ColumnLayout {
                         spacing: 0
                         Group {
-                            title: "Exibição"
-                            ToggleRow { label: "Mostrar cartão do sistema"; desc: "CPU, GPU, memória, swap, disco e rede"; key: "ShowStats" }
-                            ToggleRow { label: "Ocultar IP local"; desc: "Mostra o IP mascarado; clique nele no cartão para revelar"; key: "StatsHideIp"; enabledIf: !!panel.cfg.ShowStats }
+                            title: "Cartão na tela"
+                            ToggleRow { label: "Mostrar cartão de desempenho"; desc: "CPU, GPU, memória, swap e disco em tempo real"; key: "ShowStats" }
                             Row2 {
-                                label: "Estilo"
+                                label: "Estilo do cartão"
                                 enabledIf: !!panel.cfg.ShowStats
                                 Segmented {
                                     options: [{ v: "completo", t: "Completo" }, { v: "compacto", t: "Compacto" }]
@@ -1101,8 +1247,8 @@ Rectangle {
                                 }
                             }
                             Row2 {
-                                label: "Atualização"
-                                desc: "Intervalo de leitura dos sensores locais"
+                                label: "Frequência de leitura"
+                                desc: "Intervalo de atualização dos sensores locais"
                                 enabledIf: !!panel.cfg.ShowStats
                                 Segmented {
                                     options: [{ v: 2, t: "2 s" }, { v: 3, t: "3 s" }, { v: 5, t: "5 s" }]
@@ -1112,37 +1258,45 @@ Rectangle {
                             }
                         }
                         Group {
-                            title: "Posição"
+                            title: "Detalhes completos"
+                            Row2 {
+                                label: "Monitor do Sistema"
+                                desc: "Abre o aplicativo do KDE com processos, gráficos, rede e sensores"
+                                Pill { text: "Abrir monitor"; accent: true; onClicked: panel.host.openSystemMonitor() }
+                            }
+                        }
+                        Group {
+                            title: "Posição na tela"
                             Row2 {
                                 label: "Mudar de lugar"
-                                desc: "Segure o cartão do sistema e arraste"
+                                desc: "Segure o cartão de desempenho e arraste"
                                 Pill { text: "Organizar"; accent: true; onClicked: panel.editRequested() }
                             }
                             Row2 {
                                 label: "Posição original"
-                                Pill { text: "Restaurar"; onClicked: { panel.set("StatsX", 0.049); panel.set("StatsY", 0.64); } }
+                                Pill { text: "Restaurar"; onClicked: { panel.set("StatsX", 0.049); panel.set("StatsY", 0.69); } }
                             }
                         }
                     }
 
-                    // ===== Aparência =====
+                    // ===== 7. Aparência =====
                     ColumnLayout {
                         spacing: 0
                         Group {
-                            title: "Widgets"
+                            title: "Layout da área de trabalho"
                             Row2 {
                                 label: "Organizar widgets"
-                                desc: "Arraste o relógio, o player e o cartão do sistema livremente"
+                                desc: "Arraste o relógio, o player e o cartão de desempenho livremente"
                                 Pill { text: "Organizar"; accent: true; onClicked: panel.editRequested() }
                             }
                             Row2 {
                                 label: "Posições originais"
                                 Pill {
-                                    text: "Restaurar"
+                                    text: "Restaurar tudo"
                                     onClicked: {
                                         panel.set("ClockPos", "livre"); panel.set("ClockX", 0.56); panel.set("ClockY", 0.10);
                                         panel.set("PlayerX", 0.03); panel.set("PlayerY", 0.70);
-                                        panel.set("StatsX", 0.049); panel.set("StatsY", 0.64);
+                                        panel.set("StatsX", 0.049); panel.set("StatsY", 0.69);
                                     }
                                 }
                             }
@@ -1150,8 +1304,8 @@ Rectangle {
                         Group {
                             title: "Cor de destaque"
                             Row2 {
-                                label: "Cor"
-                                desc: "Botões, barras e visualizador"
+                                label: "Cor principal"
+                                desc: "Botões ativos, barras de progresso e visualizador"
                                 Repeater {
                                     model: ["#7fc4ff", "#a99bff", "#ff9ecf", "#ffb37a", "#8ff0c4", "#e8e4dc"]
                                     delegate: Item {
@@ -1190,7 +1344,6 @@ Rectangle {
 
     // =================== componentes ===================
 
-    // grupo: título discreto + cartão com linhas separadas por divisórias
     component Group: ColumnLayout {
         id: grp
         property string title
@@ -1223,7 +1376,6 @@ Rectangle {
         }
     }
 
-    // divisória no topo de cada linha (menos a primeira do grupo)
     component Divider: Rectangle {
         required property Item target
         anchors.top: parent.top
@@ -1244,7 +1396,6 @@ Rectangle {
         }
     }
 
-    // linha genérica: rótulo e descrição à esquerda, controles à direita
     component Row2: Item {
         id: r2
         property string label
@@ -1302,7 +1453,6 @@ Rectangle {
         }
     }
 
-    // linha com controle deslizante: rótulo e valor em cima, barra embaixo
     component SliderRow: Item {
         id: sr
         property string label
@@ -1447,7 +1597,7 @@ Rectangle {
                     id: seg
                     required property var modelData
                     readonly property bool sel: sg.value === modelData.v
-                    width: segText.implicitWidth + 26
+                    width: segText.implicitWidth + 24
                     height: 26
                     radius: 13
                     color: sel ? panel.t.accent : (segArea.containsMouse ? Qt.rgba(1, 1, 1, 0.07) : "transparent")
@@ -1498,6 +1648,7 @@ Rectangle {
     component RoundIcon: Rectangle {
         id: ri
         property string icon
+        property color iconColor: panel.t.inkDim
         signal clicked
         width: 34
         height: 34
@@ -1509,13 +1660,12 @@ Rectangle {
             width: 16
             height: 16
             source: ri.icon
-            color: panel.t.inkDim
+            color: ri.iconColor
             isMask: true
         }
         MouseArea { id: riArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ri.clicked() }
     }
 
-    // grade 3×3 de posições + "livre"
     component PositionPicker: Item {
         id: pp
         property string key
@@ -1637,7 +1787,6 @@ Rectangle {
             });
         }
 
-        // fundo escurecido; clicar fora fecha
         Rectangle {
             anchors.fill: parent
             radius: panel.radius
@@ -1653,7 +1802,7 @@ Rectangle {
             color: Qt.rgba(0.06, 0.08, 0.13, 0.98)
             border.width: 1
             border.color: Qt.rgba(1, 1, 1, 0.10)
-            MouseArea { anchors.fill: parent }   // não deixa o clique atravessar para o fundo
+            MouseArea { anchors.fill: parent }
             Keys.onEscapePressed: if (!editor.busy) editor.open = false
 
             ColumnLayout {
@@ -1759,8 +1908,15 @@ Rectangle {
     }
     FileDialog {
         id: videoDialog
+        property string targetKey: "VideoUrl"
+        property string targetPlaylist: ""
         title: "Escolha o vídeo de fundo"
         nameFilters: ["Vídeos (*.mp4 *.webm *.mkv *.mov)", "Todos os arquivos (*)"]
-        onAccepted: panel.set("VideoUrl", selectedFile.toString())
+        onAccepted: {
+            if (targetPlaylist !== "")
+                panel.host.setPlaylistVideo(targetPlaylist, selectedFile.toString());
+            else
+                panel.set(targetKey, selectedFile.toString());
+        }
     }
 }

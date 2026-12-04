@@ -11,6 +11,12 @@ Subcomandos (cada um imprime JSON):
   criar     <pasta> <nome>             cria uma playlist (subpasta)
   medir     <pasta>                    mede o volume (EBU R128 / LUFS) das faixas novas, para a normalização
   letras    <pasta>                    busca letras sincronizadas no LRCLIB (só se você ligar a opção)
+  favoritar <arquivo> --valor 0|1      marca ou desmarca a faixa como favorita (tag WP_FAVORITE)
+  atraso-letra <arquivo> --segundos S  ajusta o deslocamento da letra sincronizada (-15 a +15 s)
+  agrupar   <pasta> --por artista|album organiza faixas soltas em subpastas por artista ou álbum
+  otimizar  <pasta> [--bitrate 160] [--remover-originais]
+                                       converte arquivos pesados (FLAC/WAV) para Opus mantendo alta qualidade
+  limpar-originais <pasta>             remove backups de .originais/ para liberar espaço em disco
 
 Fonte das capas: MusicBrainz (busca) + Cover Art Archive. Letras (opcional): LRCLIB. Serviços abertos,
 sem conta e sem chave. Só são enviados o artista, o título, o álbum e a duração. Nada mais sai do computador.
@@ -35,9 +41,83 @@ import urllib.request
 from pathlib import Path
 
 UA = "CambrithWallpaper/1.0 (papel de parede local)"
-AUDIO = {".mp3", ".ogg", ".opus", ".flac", ".m4a", ".aac", ".wav", ".webm"}
+AUDIO = {".mp3", ".ogg", ".opus", ".flac", ".m4a", ".aac", ".wav", ".webm", ".aiff"}
 EMBUTE = {".flac", ".mp3", ".m4a"}
+HEAVY_EXT = {".flac", ".wav", ".aiff"}
 _last = [0.0]
+CACHE = Path.home() / ".cache" / "cambrith-wallpaper" / "tags.json"
+OFFSETS_FILE = Path.home() / ".cache" / "cambrith-wallpaper" / "lyric_offsets.json"
+
+
+def _load_offsets(offsets_file=OFFSETS_FILE):
+    try:
+        return json.loads(Path(offsets_file).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_offsets(data, offsets_file=OFFSETS_FILE):
+    p = Path(offsets_file)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False))
+    os.replace(tmp, p)
+
+
+def _sanitize_name(name):
+    s = re.sub(r"[\\/:*?\"<>|]", " ", str(name or "")).strip().strip(".")
+    return re.sub(r"\s{2,}", " ", s)[:60]
+
+
+def _is_heavy(path, size_bytes):
+    ext = path.suffix.lower()
+    return ext in HEAVY_EXT or (ext != ".opus" and size_bytes > 10_000_000)
+
+
+def _originals_dirs(folder):
+    dirs = [folder / ".originais"]
+    if folder.exists():
+        for d in sorted(folder.iterdir()):
+            if d.is_dir() and not d.name.startswith("."):
+                dirs.append(d / ".originais")
+    return [d for d in dirs if d.is_dir()]
+
+
+def _originals_bytes(folder):
+    total = 0
+    for od in _originals_dirs(folder):
+        for f in od.iterdir():
+            if f.is_file():
+                try:
+                    total += f.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def _move_track_and_sidecars(src, dest_dir, offsets_file=OFFSETS_FILE):
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    novo = dest_dir / src.name
+    if novo.exists():
+        raise RuntimeError("Já existe um arquivo com esse nome no destino")
+    folder = src.parent
+    shutil.move(str(src), str(novo))
+    side = folder / ".capas" / (src.stem + ".jpg")
+    if side.exists():
+        (dest_dir / ".capas").mkdir(exist_ok=True)
+        shutil.move(str(side), str(dest_dir / ".capas" / side.name))
+    lrc_hidden = folder / ".letras" / (src.stem + ".lrc")
+    if lrc_hidden.exists():
+        (dest_dir / ".letras").mkdir(exist_ok=True)
+        shutil.move(str(lrc_hidden), str(dest_dir / ".letras" / lrc_hidden.name))
+    lrc_side = folder / (src.stem + ".lrc")
+    if lrc_side.exists():
+        shutil.move(str(lrc_side), str(dest_dir / lrc_side.name))
+    offsets = _load_offsets(offsets_file)
+    if str(src) in offsets:
+        offsets[str(novo)] = offsets.pop(str(src))
+        _save_offsets(offsets, offsets_file)
+    return novo
 
 
 def get(url, binary=False, timeout=20):
@@ -216,33 +296,14 @@ def audio_files(folder):
                   and len(p.relative_to(folder).parts) <= 2)
 
 
-# ---------- listar ----------
-CACHE = Path.home() / ".cache" / "cambrith-wallpaper" / "tags.json"
-
-
-def probe(path):
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
-                          "format_tags:stream=codec_type:stream_tags:stream_disposition=attached_pic",
-                          "-of", "json", str(path)], capture_output=True, text=True).stdout
-    try:
-        j = json.loads(out)
-    except ValueError:
-        j = {}
-    tags = {}
-    for s_ in j.get("streams", []):                       # OPUS/OGG guardam os dados no fluxo de áudio
-        if s_.get("codec_type", "audio") == "audio" or not tags:
-            tags.update({k.lower(): v for k, v in s_.get("tags", {}).items()})
-    tags.update({k.lower(): v for k, v in j.get("format", {}).get("tags", {}).items()})
-    pic = any(s.get("codec_type") == "video" and s.get("disposition", {}).get("attached_pic") for s in j.get("streams", []))
-    return {"tags": tags, "pic": pic}
-
-
-def cmd_listar(folder):
+def cmd_listar(folder, offsets_file=OFFSETS_FILE):
     try:
         cache = json.loads(CACHE.read_text())
     except (OSError, ValueError):
         cache = {}
+    offsets = _load_offsets(offsets_file)
     fresh, out = {}, []
+    total_bytes, heavy_count = 0, 0
     for p in audio_files(folder):
         st = p.stat()
         key = str(p)
@@ -257,6 +318,9 @@ def cmd_listar(folder):
         rel = p.relative_to(folder).parts
         sidecar = (p.parent / ".capas" / (p.stem + ".jpg")).exists()
         title, artist, album = t.get("title", ""), t.get("artist", ""), t.get("album", "")
+        total_bytes += st.st_size
+        if _is_heavy(p, st.st_size):
+            heavy_count += 1
         out.append({
             "lufs": c.get("lufs"),
             "path": key, "list": rel[0] if len(rel) > 1 else "", "name": p.stem,
@@ -264,11 +328,20 @@ def cmd_listar(folder):
             "cover": bool(c["pic"] or sidecar),
             "complete": bool(title and artist and album and (c["pic"] or sidecar)),
             "manual": bool(t.get("wp_manual")),
+            "favorite": t.get("wp_favorite") == "1",
+            "lyric_offset": float(offsets.get(key, 0.0)),
+            "size_bytes": st.st_size,
         })
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     CACHE.write_text(json.dumps(fresh))
     pastas = sorted(d.name for d in folder.iterdir() if d.is_dir() and not d.name.startswith("."))
-    print(json.dumps({"faixas": out, "playlists": pastas}, ensure_ascii=False))
+    print(json.dumps({
+        "faixas": out,
+        "playlists": pastas,
+        "total_bytes": total_bytes,
+        "heavy_count": heavy_count,
+        "originals_bytes": _originals_bytes(folder),
+    }, ensure_ascii=False))
 
 
 # ---------- medir volume (normalização) ----------
@@ -333,10 +406,26 @@ def cmd_letras(folder):
     print(json.dumps({"ok": True, "letras": found}, ensure_ascii=False))
 
 
+def probe(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                          "format_tags:stream=codec_type:stream_tags:stream_disposition=attached_pic",
+                          "-of", "json", str(path)], capture_output=True, text=True).stdout
+    try:
+        j = json.loads(out)
+    except ValueError:
+        j = {}
+    tags = {}
+    for s_ in j.get("streams", []):                       # OPUS/OGG guardam os dados no fluxo de áudio
+        if s_.get("codec_type", "audio") == "audio" or not tags:
+            tags.update({k.lower(): v for k, v in s_.get("tags", {}).items()})
+    tags.update({k.lower(): v for k, v in j.get("format", {}).get("tags", {}).items()})
+    pic = any(s.get("codec_type") == "video" and s.get("disposition", {}).get("attached_pic") for s in j.get("streams", []))
+    return {"tags": tags, "pic": pic}
+
+
 # ---------- criar playlist ----------
 def cmd_criar(folder, name):
-    name = re.sub(r"[\\/:*?\"<>|]", " ", name).strip().strip(".")
-    name = re.sub(r"\s{2,}", " ", name)[:60]
+    name = _sanitize_name(name)
     if not name:
         print(json.dumps({"ok": False, "erro": "Nome inválido"}, ensure_ascii=False))
         return
@@ -398,21 +487,7 @@ def cmd_editar(args):
         dest = raiz / args.playlist if args.playlist else raiz
         dest.mkdir(parents=True, exist_ok=True)
         if dest.resolve() != folder.resolve():
-            novo = dest / path.name
-            if novo.exists():
-                raise RuntimeError("Já existe um arquivo com esse nome na playlist")
-            shutil.move(str(path), str(novo))
-            side = folder / ".capas" / (path.stem + ".jpg")
-            if side.exists():
-                (dest / ".capas").mkdir(exist_ok=True)
-                shutil.move(str(side), str(dest / ".capas" / side.name))
-            lrc_hidden = folder / ".letras" / (path.stem + ".lrc")
-            if lrc_hidden.exists():
-                (dest / ".letras").mkdir(exist_ok=True)
-                shutil.move(str(lrc_hidden), str(dest / ".letras" / lrc_hidden.name))
-            lrc_side = folder / (path.stem + ".lrc")
-            if lrc_side.exists():
-                shutil.move(str(lrc_side), str(dest / lrc_side.name))
+            _move_track_and_sidecars(path, dest)
             msg += " · movida"
     print(json.dumps({"ok": True, "mensagem": msg, "capa": bool(cover_path)}, ensure_ascii=False))
 
@@ -461,6 +536,163 @@ def cmd_organizar(folder, force):
     print(json.dumps({"fim": res}, ensure_ascii=False), flush=True)
 
 
+# ---------- favoritar ----------
+def cmd_favoritar(arquivo, valor):
+    path = Path(arquivo)
+    if not path.is_file():
+        raise RuntimeError("Arquivo não encontrado")
+    fav = "1" if str(valor).strip() in ("1", "true", "True", "sim") else "0"
+    ext = path.suffix.lower()
+    tmp = path.with_name(".tmp-fav" + ext)
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(path)]
+    cmd += ["-map", "0", "-c", "copy"] if ext in EMBUTE else ["-map", "0:a", "-c", "copy"]
+    if ext == ".mp3":
+        cmd += ["-id3v2_version", "3"]
+    cmd += ["-metadata", f"WP_FAVORITE={fav}", str(tmp)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size < 1000:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(r.stderr.strip()[-200:] or "Falha ao atualizar favorito")
+    tmp.replace(path)
+    print(json.dumps({"ok": True, "favorite": fav == "1"}, ensure_ascii=False))
+
+
+# ---------- atraso da letra sincronizada ----------
+def cmd_atraso_letra(arquivo, segundos, offsets_file=OFFSETS_FILE):
+    key = str(Path(arquivo))
+    val = max(-15.0, min(15.0, round(float(segundos), 1)))
+    offsets = _load_offsets(offsets_file)
+    if abs(val) < 0.05:
+        offsets.pop(key, None)
+        val = 0.0
+    else:
+        offsets[key] = val
+    _save_offsets(offsets, offsets_file)
+    print(json.dumps({"ok": True, "offset": val}, ensure_ascii=False))
+
+
+# ---------- organizar faixas soltas em pastas por artista ou álbum ----------
+def cmd_agrupar(folder, por, offsets_file=OFFSETS_FILE):
+    loose = sorted(
+        p for p in folder.iterdir()
+        if p.is_file() and p.suffix.lower() in AUDIO and not p.name.startswith(".")
+    )
+    movidas, ignoradas = 0, 0
+    pastas_criadas = set()
+    for p in loose:
+        tags = tags_of(p)
+        if por == "album":
+            alvo = clean(tags.get("album", ""))
+        else:
+            alvo = clean(tags.get("artist", ""))
+            if not alvo:
+                cands = candidates(p, tags)
+                alvo = cands[0][0] if cands and cands[0][0] else ""
+        nome_pasta = _sanitize_name(alvo)
+        if not nome_pasta:
+            ignoradas += 1
+            continue
+        dest = folder / nome_pasta
+        if (dest / p.name).exists():
+            ignoradas += 1
+            continue
+        _move_track_and_sidecars(p, dest, offsets_file=offsets_file)
+        movidas += 1
+        pastas_criadas.add(nome_pasta)
+    print(json.dumps({"ok": True, "movidas": movidas, "pastas": len(pastas_criadas), "ignoradas": ignoradas}, ensure_ascii=False))
+
+
+# ---------- otimizar espaço convertendo para Opus ----------
+def cmd_otimizar(folder, bitrate=160, remover_originais=False, offsets_file=OFFSETS_FILE):
+    bitrate = 128 if int(bitrate) <= 128 else 160
+    offsets = _load_offsets(offsets_file)
+    offsets_dirty = False
+    convertidas, erros, economizados = 0, 0, 0
+
+    for p in audio_files(folder):
+        try:
+            old_size = p.stat().st_size
+        except OSError:
+            continue
+        if not _is_heavy(p, old_size):
+            continue
+        target = p.with_suffix(".opus")
+        if target.exists() and target != p:
+            continue
+
+        caps_dir = p.parent / ".capas"
+        cover_file = caps_dir / (p.stem + ".jpg")
+        if not cover_file.exists():
+            caps_dir.mkdir(exist_ok=True)
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(p), "-an", "-map", "0:v:0", "-frames:v", "1", str(cover_file)],
+                capture_output=True,
+                text=True,
+            )
+            if cover_file.exists() and cover_file.stat().st_size < 1000:
+                cover_file.unlink(missing_ok=True)
+
+        tmp = p.with_name(".tmp-opt.opus")
+        cmd = [
+            "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(p),
+            "-vn", "-c:a", "libopus", "-b:a", f"{bitrate}k", "-vbr", "on", "-compression_level", "10",
+            "-map_metadata", "0", str(tmp),
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size < 4096:
+            tmp.unlink(missing_ok=True)
+            erros += 1
+            continue
+
+        new_size = tmp.stat().st_size
+        tmp.replace(target)
+        if str(p) in offsets:
+            offsets[str(target)] = offsets.pop(str(p))
+            offsets_dirty = True
+
+        if remover_originais:
+            p.unlink(missing_ok=True)
+            economizados += max(0, old_size - new_size)
+        else:
+            orig_dir = p.parent / ".originais"
+            orig_dir.mkdir(exist_ok=True)
+            backup = orig_dir / p.name
+            if backup.exists():
+                p.unlink(missing_ok=True)
+            else:
+                shutil.move(str(p), str(backup))
+            economizados += max(0, old_size - new_size)
+        convertidas += 1
+
+    if offsets_dirty:
+        _save_offsets(offsets, offsets_file)
+
+    print(json.dumps({
+        "ok": True,
+        "convertidas": convertidas,
+        "economizados_mb": round(economizados / 1_048_576, 1),
+        "erros": erros,
+    }, ensure_ascii=False))
+
+
+# ---------- limpar backups .originais/ ----------
+def cmd_limpar_originais(folder):
+    freed = 0
+    for od in _originals_dirs(folder):
+        for f in od.iterdir():
+            if f.is_file():
+                try:
+                    freed += f.stat().st_size
+                    f.unlink()
+                except OSError:
+                    pass
+        try:
+            od.rmdir()
+        except OSError:
+            pass
+    print(json.dumps({"ok": True, "liberados_mb": round(freed / 1_048_576, 1)}, ensure_ascii=False))
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -469,7 +701,7 @@ def main():
         sp.add_argument("pasta")
         if n == "organizar":
             sp.add_argument("--forcar", action="store_true")
-    for n in ("medir", "letras"):
+    for n in ("medir", "letras", "limpar-originais"):
         sub.add_parser(n).add_argument("pasta")
     sp = sub.add_parser("criar")
     sp.add_argument("pasta")
@@ -482,6 +714,19 @@ def main():
     sp.add_argument("--playlist", default=None)
     sp.add_argument("--raiz", default="")
     sp.add_argument("--sem-busca", action="store_true")
+    sp = sub.add_parser("favoritar")
+    sp.add_argument("arquivo")
+    sp.add_argument("--valor", required=True)
+    sp = sub.add_parser("atraso-letra")
+    sp.add_argument("arquivo")
+    sp.add_argument("--segundos", type=float, required=True)
+    sp = sub.add_parser("agrupar")
+    sp.add_argument("pasta")
+    sp.add_argument("--por", choices=("artista", "album"), required=True)
+    sp = sub.add_parser("otimizar")
+    sp.add_argument("pasta")
+    sp.add_argument("--bitrate", type=int, default=160)
+    sp.add_argument("--remover-originais", action="store_true")
     a = ap.parse_args()
     try:
         if a.cmd == "listar":
@@ -494,6 +739,16 @@ def main():
             cmd_letras(Path(a.pasta).expanduser())
         elif a.cmd == "criar":
             cmd_criar(Path(a.pasta).expanduser(), a.nome)
+        elif a.cmd == "favoritar":
+            cmd_favoritar(a.arquivo, a.valor)
+        elif a.cmd == "atraso-letra":
+            cmd_atraso_letra(a.arquivo, a.segundos)
+        elif a.cmd == "agrupar":
+            cmd_agrupar(Path(a.pasta).expanduser(), a.por)
+        elif a.cmd == "otimizar":
+            cmd_otimizar(Path(a.pasta).expanduser(), a.bitrate, a.remover_originais)
+        elif a.cmd == "limpar-originais":
+            cmd_limpar_originais(Path(a.pasta).expanduser())
         else:
             cmd_editar(a)
     except Exception as e:  # noqa: BLE001

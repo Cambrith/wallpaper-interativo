@@ -95,12 +95,14 @@ Item {
             iconName: "view-private-symbolic"
             label: root.host.focusMode ? "Sair do foco" : "Modo foco"
             active: root.host.focusMode
+            badge: root.host.focusMode ? "view-private-symbolic" : ""
+            badgeOn: root.host.focusMode
             onClicked: root.host.toggleFocus()
         }
         DockButton {
             order: 2
             iconName: "configure-symbolic"
-            label: root.panelOpen ? "Fechar ajustes" : "Ajustes"
+            label: root.panelOpen ? "Fechar ajustes" : "Abrir ajustes"
             active: root.panelOpen
             onClicked: root.panelOpen ? (root.panelOpen = false) : root.openPanel()
         }

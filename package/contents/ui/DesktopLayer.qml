@@ -119,12 +119,20 @@ Item {
     }
 
     // ---------- playlists: cada subpasta da pasta de músicas é uma playlist ----------
-    readonly property var audioFilters: ["*.mp3", "*.ogg", "*.opus", "*.flac", "*.m4a", "*.aac", "*.wav", "*.webm"]
-    property var tracksAll: []          // [{ url, name, list }]
+    readonly property var audioFilters: ["*.mp3", "*.ogg", "*.opus", "*.flac", "*.m4a", "*.aac", "*.wav", "*.webm", "*.aiff"]
+    property var tracksAll: []          // [{ url, name, list, favorite, lyric_offset, size_bytes }]
     property var playlistInfo: []       // [{ name, count }] só das subpastas
     readonly property var playlistNames: playlistInfo.map(p => p.name)
-    // lista ativa: "" = todas; nome que não existe mais volta para "todas"
-    readonly property string activeList: playlistNames.indexOf(cfg.MusicPlaylist || "") >= 0 ? cfg.MusicPlaylist : ""
+    readonly property int favoriteCount: tracksAll.filter(t => !!t.favorite).length
+    property double libraryBytes: 0
+    property int heavyTrackCount: 0
+    property double originalsBytes: 0
+    property bool libraryBusy: false
+    property string libraryActionMsg: ""
+    // lista ativa: "" = todas, "__favoritas__" = favoritas; nome que não existe mais volta para "todas"
+    readonly property string activeList: (cfg.MusicPlaylist === "__favoritas__" && favoriteCount > 0)
+        ? "__favoritas__"
+        : (playlistNames.indexOf(cfg.MusicPlaylist || "") >= 0 ? cfg.MusicPlaylist : "")
     onActiveListChanged: rebuildVisible()
 
     ListModel { id: visibleTracks }
@@ -176,16 +184,23 @@ Item {
                     url: "file://" + f.path.split("/").map(encodeURIComponent).join("/"),
                     name: f.name, list: f.list,
                     title: f.title, artist: f.artist, album: f.album, year: f.year,
-                    cover: f.cover, complete: f.complete, lufs: f.lufs
+                    cover: f.cover, complete: f.complete, lufs: f.lufs,
+                    favorite: !!f.favorite,
+                    lyric_offset: typeof f.lyric_offset === "number" ? f.lyric_offset : 0,
+                    size_bytes: f.size_bytes || 0
                 };
                 byUrl[t.url] = t;
                 if (f.list)
                     counts[f.list] = (counts[f.list] || 0) + 1;
                 return t;
             });
+            layer.libraryBytes = r.total_bytes || 0;
+            layer.heavyTrackCount = r.heavy_count || 0;
+            layer.originalsBytes = r.originals_bytes || 0;
             layer.tracksByUrl = byUrl;
             layer.tracksAll = list;
             layer.playlistInfo = Object.keys(counts).sort((a, b) => a.localeCompare(b)).map(n => ({ name: n, count: counts[n] }));
+            layer.syncCurrentLyricOffset();
             layer.rebuildVisible();
             layer.afterScan(list);
         });
@@ -230,10 +245,13 @@ Item {
 
     function rebuildVisible() {
         visibleTracks.clear();
-        for (const t of tracksAll)
-            if (activeList === "" || t.list === activeList)
+        for (const t of tracksAll) {
+            const match = activeList === ""
+                       || (activeList === "__favoritas__" ? !!t.favorite : t.list === activeList);
+            if (match)
                 visibleTracks.append({ fileBaseName: t.name, fileUrl: t.url, filePath: t.path, title: t.title, artist: t.artist,
-                                      album: t.album, year: t.year, complete: t.complete, list: t.list });
+                                      album: t.album, year: t.year, complete: t.complete, list: t.list, favorite: !!t.favorite });
+        }
         sendPlaylist();
     }
 
@@ -395,6 +413,103 @@ Item {
         onTriggered: layer.refreshWeather(false)
     }
 
+    function openSystemMonitor() {
+        runScript(sistemaScript, ["abrir-monitor"], null);
+    }
+
+    // ---------- favoritos, sincronia de letras, agrupamento e otimização ----------
+    property real currentLyricOffset: 0
+    function syncCurrentLyricOffset() {
+        const t = tracksByUrl[music.url];
+        currentLyricOffset = t && typeof t.lyric_offset === "number" ? t.lyric_offset : 0;
+    }
+    function toggleFavorite(url) {
+        const t = tracksByUrl[url];
+        if (!t) return;
+        const nextVal = !t.favorite;
+        t.favorite = nextVal;
+        tracksAll = tracksAll.map(x => x.url === url ? Object.assign({}, x, { favorite: nextVal }) : x);
+        if (activeList === "__favoritas__")
+            rebuildVisible();
+        runTool(["favoritar", t.path, "--valor", nextVal ? "1" : "0"], () => scan());
+    }
+    function adjustLyricOffset(delta) {
+        const t = tracksByUrl[music.url];
+        if (!t) return;
+        const next = Math.max(-15.0, Math.min(15.0, Math.round((currentLyricOffset + delta) * 10) / 10));
+        currentLyricOffset = next;
+        t.lyric_offset = next;
+        runTool(["atraso-letra", t.path, "--segundos", String(next)], null);
+    }
+    function resetLyricOffset() {
+        const t = tracksByUrl[music.url];
+        if (!t) return;
+        currentLyricOffset = 0;
+        t.lyric_offset = 0;
+        runTool(["atraso-letra", t.path, "--segundos", "0"], null);
+    }
+    function groupLibrary(by) {
+        if (libraryBusy || !libraryRoot) return;
+        libraryBusy = true;
+        libraryActionMsg = by === "album" ? "Agrupando por álbum…" : "Agrupando por artista…";
+        runTool(["agrupar", libraryRoot, "--por", by], r => {
+            layer.libraryBusy = false;
+            if (!r || !r.ok) {
+                layer.libraryActionMsg = (r && r.erro) || "Não foi possível organizar as pastas";
+                return;
+            }
+            if (r.movidas > 0)
+                layer.libraryActionMsg = `${r.movidas} ${r.movidas === 1 ? "faixa organizada" : "faixas organizadas"} em ${r.pastas} ${r.pastas === 1 ? "playlist" : "playlists"}`;
+            else
+                layer.libraryActionMsg = "Nenhuma faixa solta com tag suficiente para agrupar";
+            layer.metaCache = {};
+            layer.scan();
+        });
+    }
+    function optimizeLibrary(bitrate, removeOriginals) {
+        if (libraryBusy || !libraryRoot) return;
+        libraryBusy = true;
+        libraryActionMsg = "Convertendo faixas pesadas para Opus…";
+        const args = ["otimizar", libraryRoot, "--bitrate", String(bitrate || 160)];
+        if (removeOriginals)
+            args.push("--remover-originais");
+        runTool(args, r => {
+            layer.libraryBusy = false;
+            if (!r || !r.ok) {
+                layer.libraryActionMsg = (r && r.erro) || "Não foi possível otimizar agora";
+                return;
+            }
+            if (r.convertidas > 0)
+                layer.libraryActionMsg = `${r.convertidas} ${r.convertidas === 1 ? "faixa otimizada" : "faixas otimizadas"} · ${String(r.economizados_mb).replace(".", ",")} MB economizados`;
+            else
+                layer.libraryActionMsg = "Nenhuma faixa pesada para otimizar";
+            layer.metaCache = {};
+            layer.scan();
+        });
+    }
+    function cleanOriginals() {
+        if (libraryBusy || !libraryRoot) return;
+        libraryBusy = true;
+        libraryActionMsg = "Limpando cópias originais…";
+        runTool(["limpar-originais", libraryRoot], r => {
+            layer.libraryBusy = false;
+            if (r && r.ok)
+                layer.libraryActionMsg = `Cópias removidas · ${String(r.liberados_mb).replace(".", ",")} MB liberados`;
+            else
+                layer.libraryActionMsg = "Não foi possível limpar as cópias";
+            layer.scan();
+        });
+    }
+    function setPlaylistVideo(playlistName, videoUrl) {
+        let map = {};
+        try { map = JSON.parse(cfg.PlaylistVideos || "{}"); } catch (e) {}
+        if (videoUrl)
+            map[playlistName] = videoUrl;
+        else
+            delete map[playlistName];
+        wallpaper.setConfig("PlaylistVideos", JSON.stringify(map));
+    }
+
     // ---------- recursos de player moderno ----------
     readonly property color playerAccent: cfg.CoverColors && music.coverColor !== "" ? music.coverColor : theme.accent
 
@@ -493,7 +608,7 @@ Item {
     function playQueueIndex(idx) { music.command("playQueueIndex", idx); }
 
     function nextPlaylist() {
-        const all = [""].concat(playlistNames);
+        const all = [""].concat(favoriteCount > 0 ? ["__favoritas__"] : []).concat(playlistNames);
         wallpaper.setConfig("MusicPlaylist", all[(all.indexOf(activeList) + 1) % all.length]);
     }
 
@@ -711,6 +826,7 @@ Item {
                      album: t.album || tags.album || "", year: t.year || String(tags.date || "").slice(0, 4) };
         }
         onUrlChanged: {
+            layer.syncCurrentLyricOffset();
             layer.readMeta(url);
             layer.onTrackChanged();
         }

@@ -30,6 +30,7 @@ Window {
         property bool isPreview: true
         property var configuration: ({
             "VideoUrl": "file:///home/cambrith/Vídeos/wallpaper_final_1080p_respirando_v2.mp4",
+            "VideoMode": "unico", "VideoMorning": "", "VideoAfternoon": "", "VideoNight": "", "PlaylistVideos": "{}",
             "PlaybackRate": 1.0, "Brightness": 0.0, "Saturation": 0.0, "Blur": 0.0, "PauseWhenMaximized": true,
             "Vignette": true, "VignetteStrength": 0.6, "TimeTint": true, "TintStrength": 1.0,
             "Rain": false, "RainAmount": 60, "Grain": false, "GrainStrength": 0.06,
@@ -48,7 +49,7 @@ Window {
             "LastTrack": "", "LastPos": 0, "CoverColors": true, "ShowLyrics": true, "LyricsOnline": false,
             "MprisEnabled": true, "ShowPomodoro": true, "PomodoroFocusMin": 25, "PomodoroShortMin": 5, "PomodoroLongMin": 15,
             "EqEnabled": true, "EqPreset": "graves", "EqBands": "5,3,0,1,2",
-            "ShowStats": true, "StatsStyle": "completo", "StatsX": 0.049, "StatsY": 0.64, "StatsInterval": 3, "StatsHideIp": true,
+            "ShowStats": true, "StatsStyle": "completo", "StatsX": 0.049, "StatsY": 0.69, "StatsInterval": 3, "StatsHideIp": true,
             "AccentColor": "#7fc4ff"
         })
         function setConfig(k, v) { configuration[k] = v; }
@@ -59,6 +60,9 @@ Window {
         wallpaper: fakeWallpaper
         function fakePlaying() {
             systemLine = "CPU 18% · RAM 54%";
+            libraryBytes = 50541363;
+            heavyTrackCount = 2;
+            originalsBytes = 50541363;
             stats.ready = true;
             stats.cpu = 23;
             stats.cpuGhz = 2.9;
@@ -164,7 +168,7 @@ Window {
     Timer {
         id: tmr; interval: 450
         property int n: 0
-        readonly property var secs: ["relogio", "sistema"]
+        readonly property var secs: ["fundo", "relogio", "musicas", "desempenho"]
         onTriggered: {
             const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
             const panel = corner.children.find(c => c.hasOwnProperty("section"));

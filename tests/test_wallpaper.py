@@ -74,6 +74,57 @@ class TestOrganizar(unittest.TestCase):
             self.assertTrue((dest / ".letras" / "Teste - Musica.lrc").exists())
             self.assertTrue((dest / "Teste - Musica.lrc").exists())
 
+    def test_atraso_letra_favoritar_agrupar_e_otimizar_opus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            offsets_file = root / "offsets.json"
+            wav = root / "Banda X - Faixa Teste.wav"
+
+            # gera WAV válido (2 s, 44.1 kHz) com metadados via ffmpeg
+            r = subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-metadata", "artist=Banda X",
+                    "-metadata", "title=Faixa Teste",
+                    "-metadata", "album=Disco Um",
+                    str(wav),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            (root / ".letras").mkdir()
+            (root / ".letras" / "Banda X - Faixa Teste.lrc").write_text("[00:01.00]Teste")
+
+            # atraso de letra
+            organizar.cmd_atraso_letra(str(wav), 1.5, offsets_file=offsets_file)
+            self.assertEqual(organizar._load_offsets(offsets_file)[str(wav)], 1.5)
+            organizar.cmd_atraso_letra(str(wav), 0.0, offsets_file=offsets_file)
+            self.assertNotIn(str(wav), organizar._load_offsets(offsets_file))
+
+            # restaura offset e testa agrupar por artista
+            organizar.cmd_atraso_letra(str(wav), -0.5, offsets_file=offsets_file)
+            organizar.cmd_agrupar(root, "artista", offsets_file=offsets_file)
+            moved = root / "Banda X" / "Banda X - Faixa Teste.wav"
+            self.assertTrue(moved.exists())
+            self.assertTrue((root / "Banda X" / ".letras" / "Banda X - Faixa Teste.lrc").exists())
+            self.assertEqual(organizar._load_offsets(offsets_file)[str(moved)], -0.5)
+
+            # otimiza WAV -> Opus 128k e testa favoritar + limpar originais
+            organizar.cmd_otimizar(root, bitrate=128, remover_originais=False, offsets_file=offsets_file)
+            opus = root / "Banda X" / "Banda X - Faixa Teste.opus"
+            self.assertTrue(opus.exists())
+            self.assertTrue((root / "Banda X" / ".originais" / "Banda X - Faixa Teste.wav").exists())
+            self.assertLess(opus.stat().st_size, (root / "Banda X" / ".originais" / "Banda X - Faixa Teste.wav").stat().st_size)
+            self.assertEqual(organizar._load_offsets(offsets_file)[str(opus)], -0.5)
+
+            organizar.cmd_favoritar(str(opus), "1")
+            self.assertEqual(organizar.tags_of(opus).get("wp_favorite"), "1")
+
+            organizar.cmd_limpar_originais(root)
+            self.assertFalse((root / "Banda X" / ".originais").exists())
+
 
 class TestSistema(unittest.TestCase):
     def test_stats_schema_and_bounds(self):

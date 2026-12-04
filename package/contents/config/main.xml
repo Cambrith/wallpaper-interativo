@@ -13,6 +13,11 @@
     <entry name="Saturation" type="Double"><default>0.0</default></entry>
     <entry name="Blur" type="Double"><default>0.0</default></entry>
     <entry name="PauseWhenMaximized" type="Bool"><default>true</default></entry>
+    <entry name="VideoMode" type="String"><default>unico</default></entry>
+    <entry name="VideoMorning" type="String"><default></default></entry>
+    <entry name="VideoAfternoon" type="String"><default></default></entry>
+    <entry name="VideoNight" type="String"><default></default></entry>
+    <entry name="PlaylistVideos" type="String"><default>{}</default></entry>
 
     <!-- Efeitos (todos em QML, sem página web) -->
     <entry name="Vignette" type="Bool"><default>true</default></entry>
@@ -89,7 +94,7 @@
     <entry name="ShowStats" type="Bool"><default>true</default></entry>
     <entry name="StatsStyle" type="String"><default>completo</default></entry>
     <entry name="StatsX" type="Double"><default>0.049</default></entry>
-    <entry name="StatsY" type="Double"><default>0.64</default></entry>
+    <entry name="StatsY" type="Double"><default>0.69</default></entry>
     <entry name="StatsInterval" type="Int"><default>3</default></entry>
     <entry name="StatsHideIp" type="Bool"><default>true</default></entry>
 

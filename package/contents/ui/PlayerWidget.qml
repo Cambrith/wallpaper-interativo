@@ -46,8 +46,9 @@ Movable {
     }
     readonly property int lyricIndex: {
         const L = music.lyrics;
+        const pos = livePos + pw.host.currentLyricOffset;
         let i = -1;
-        for (let k = 0; k < L.length && L[k].t <= livePos + 0.15; k++)
+        for (let k = 0; k < L.length && L[k].t <= pos + 0.15; k++)
             i = k;
         return i;
     }
@@ -81,6 +82,10 @@ Movable {
     readonly property bool compact: cfg.PlayerStyle === "compacto"
     readonly property int count: host.playlist.count
     readonly property bool hasTrack: music.name !== ""
+    readonly property bool isFavorite: {
+        const t = host.tracksByUrl[music.url];
+        return !!(t && t.favorite);
+    }
     readonly property bool empty: count === 0 && music.queue.length === 0 && !hasTrack
 
     readonly property bool hiddenByFocus: host.focusMode && !!cfg.FocusHidePlayer && cardMode !== "pomodoro" && !host.editMode
@@ -307,15 +312,46 @@ Movable {
                     }
                 }
 
-                // cantinho superior direito: fila / pomodoro + playlist
+                // cantinho superior direito: favoritar / fila / pomodoro + playlist
                 ColumnLayout {
-                    visible: !pw.compact && (pw.host.playlistNames.length > 0 || pw.cfg.ShowPomodoro || pw.music.queue.length > 0)
+                    visible: !pw.compact && (pw.hasTrack || pw.host.playlistNames.length > 0 || pw.host.favoriteCount > 0 || pw.cfg.ShowPomodoro || pw.music.queue.length > 0)
                     Layout.alignment: Qt.AlignTop | Qt.AlignRight
                     spacing: 6
 
                     Row {
                         Layout.alignment: Qt.AlignRight
                         spacing: 6
+
+                        // favoritar faixa atual
+                        Rectangle {
+                            visible: pw.hasTrack
+                            width: 26
+                            height: 26
+                            radius: 13
+                            color: favArea.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.07)
+                            Behavior on color { ColorAnimation { duration: 120 } }
+                            Kirigami.Icon {
+                                anchors.centerIn: parent
+                                width: 13; height: 13
+                                source: "emblem-favorite-symbolic"
+                                color: pw.isFavorite ? pw.accent : pw.t.inkDim
+                                isMask: true
+                            }
+                            MouseArea {
+                                id: favArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !pw.host.editMode
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: pw.host.toggleFavorite(pw.music.url)
+                            }
+                            Tip {
+                                below: true
+                                show: favArea.containsMouse
+                                text: pw.isFavorite ? "Remover dos favoritos" : "Favoritar música"
+                                hint: pw.isFavorite ? "Tira da playlist Favoritas" : "Adiciona na playlist Favoritas"
+                            }
+                        }
 
                         // fila (aparece quando há faixas na fila)
                         Rectangle {
@@ -411,7 +447,7 @@ Movable {
                     // playlist atual
                     Rectangle {
                         id: listChip
-                        visible: pw.host.playlistNames.length > 0
+                        visible: pw.host.playlistNames.length > 0 || pw.host.favoriteCount > 0
                         Layout.alignment: Qt.AlignRight
                         Layout.maximumWidth: 108
                         Layout.preferredWidth: chipRow.implicitWidth + 18
@@ -419,6 +455,7 @@ Movable {
                         radius: 12
                         color: chipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07)
                         Behavior on color { ColorAnimation { duration: 120 } }
+                        readonly property string listTitle: pw.host.activeList === "__favoritas__" ? "Favoritas" : (pw.host.activeList || "Todas")
                         Row {
                             id: chipRow
                             anchors.centerIn: parent
@@ -428,14 +465,14 @@ Movable {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 12
                                 height: 12
-                                source: "media-playlist-play-symbolic"
+                                source: pw.host.activeList === "__favoritas__" ? "emblem-favorite-symbolic" : "media-playlist-play-symbolic"
                                 color: pw.host.activeList ? pw.accent : pw.t.inkDim
                                 isMask: true
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: Math.min(implicitWidth, listChip.Layout.maximumWidth - 44)
-                                text: pw.host.activeList || "Todas"
+                                text: listChip.listTitle
                                 elide: Text.ElideRight
                                 color: pw.t.ink
                                 font.family: pw.t.font
@@ -454,7 +491,7 @@ Movable {
                         Tip {
                             below: true
                             show: chipArea.containsMouse
-                            text: "Playlist: " + (pw.host.activeList || "Todas")
+                            text: "Playlist: " + listChip.listTitle
                             hint: "Clique para ir para a próxima"
                         }
                     }

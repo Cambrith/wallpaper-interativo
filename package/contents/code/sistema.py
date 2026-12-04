@@ -5,6 +5,7 @@ Dados discretos do sistema e clima para a área de trabalho.
 Subcomandos (imprimem JSON de uma linha):
   stats                     CPU, GPU, RAM, Swap/ZRAM, disco, rede (nome, banda, sinal, IP, tráfego), uptime e bateria
   clima <cidade> [--forcar] temperatura e condição atual via Open-Meteo (cache de 30 min)
+  abrir-monitor             abre o Monitor do Sistema do KDE (plasma-systemmonitor)
 """
 import argparse
 import json
@@ -524,16 +525,34 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
         return {"ok": False, "erro": "Sem conexão para atualizar o clima"}
 
 
+def cmd_abrir_monitor():
+    exe = shutil.which("plasma-systemmonitor") or "/usr/bin/plasma-systemmonitor"
+    subprocess.Popen(
+        [exe],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return {"ok": True}
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("stats")
+    sub.add_parser("abrir-monitor")
     cl = sub.add_parser("clima")
     cl.add_argument("cidade", nargs="?", default="")
     cl.add_argument("--forcar", action="store_true")
     a = ap.parse_args()
     try:
-        res = cmd_stats() if a.cmd == "stats" else cmd_clima(a.cidade, a.forcar)
+        if a.cmd == "stats":
+            res = cmd_stats()
+        elif a.cmd == "abrir-monitor":
+            res = cmd_abrir_monitor()
+        else:
+            res = cmd_clima(a.cidade, a.forcar)
     except Exception as e:  # noqa: BLE001
         res = {"ok": False, "erro": str(e)[:180]}
     print(json.dumps(res, ensure_ascii=False))

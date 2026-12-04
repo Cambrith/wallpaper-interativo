@@ -1,8 +1,8 @@
 /*
- * Cartão arquitetural de telemetria do sistema (380 px, simétrico ao player):
+ * Cartão arquitetural de desempenho (380 px, simétrico ao player):
+ * - Cabeçalho com ícone em destaque, tempo ligado, bateria e atalho para o Monitor do Sistema
  * - 3 blocos principais lado a lado: CPU, GPU e Memória
  * - Bloco agrupado: Swap/ZRAM e Disco
- * - Bloco da rede ativa em 2 linhas: nome + banda, tráfego ↑/↓ compacto, sinal e IP ocultável
  */
 import QtQuick
 import QtQuick.Layouts
@@ -13,7 +13,7 @@ Movable {
 
     keyX: "StatsX"
     keyY: "StatsY"
-    label: "Sistema"
+    label: "Desempenho"
 
     readonly property var cfg: host.cfg
     readonly property var t: host.theme
@@ -66,28 +66,65 @@ Movable {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: sw.compact ? 14 : 17
-            spacing: sw.compact ? 10 : 11
+            spacing: sw.compact ? 10 : 12
 
             // ----- cabeçalho -----
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
 
-                Kirigami.Icon {
-                    Layout.preferredWidth: 14
-                    Layout.preferredHeight: 14
-                    source: "computer-symbolic"
-                    color: sw.t.accent
-                    isMask: true
+                Rectangle {
+                    id: titleTrigger
+                    Layout.preferredWidth: titleRow.implicitWidth + 6
+                    Layout.preferredHeight: 28
+                    radius: 8
+                    color: titleArea.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
+                    Behavior on color { ColorAnimation { duration: 120 } }
+
+                    Row {
+                        id: titleRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 28
+                            height: 28
+                            radius: 8
+                            color: Qt.rgba(sw.t.accent.r, sw.t.accent.g, sw.t.accent.b, 0.14)
+                            border.width: 1
+                            border.color: Qt.rgba(sw.t.accent.r, sw.t.accent.g, sw.t.accent.b, 0.25)
+                            Kirigami.Icon {
+                                anchors.centerIn: parent
+                                width: 18
+                                height: 18
+                                source: "speedometer-symbolic"
+                                color: sw.t.accent
+                                isMask: true
+                            }
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Desempenho"
+                            color: sw.t.ink
+                            font.family: sw.t.font
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    MouseArea {
+                        id: titleArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !sw.host.editMode
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: sw.host.openSystemMonitor()
+                    }
                 }
-                Text {
-                    text: "Sistema"
-                    color: sw.t.ink
-                    font.family: sw.t.font
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
+
                 Item { Layout.fillWidth: true }
+
                 Text {
                     visible: sw.s.uptimeText !== ""
                     text: sw.s.uptimeText
@@ -96,6 +133,7 @@ Movable {
                     font.pixelSize: 11
                     font.features: { "tnum": 1 }
                 }
+
                 Rectangle {
                     id: batPill
                     visible: sw.s.bat !== null && sw.s.bat >= 0
@@ -126,6 +164,31 @@ Movable {
                             font.weight: Font.Medium
                             font.features: { "tnum": 1 }
                         }
+                    }
+                }
+
+                Rectangle {
+                    id: monBtn
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
+                    radius: 13
+                    color: monArea.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                    Kirigami.Icon {
+                        anchors.centerIn: parent
+                        width: 14
+                        height: 14
+                        source: "external-link-symbolic"
+                        color: monArea.containsMouse ? sw.t.accent : sw.t.inkDim
+                        isMask: true
+                    }
+                    MouseArea {
+                        id: monArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !sw.host.editMode
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: sw.host.openSystemMonitor()
                     }
                 }
             }
@@ -208,139 +271,6 @@ Movable {
                             : ""
                         pct: sw.s.disk
                         fillColor: sw.barColor(sw.s.disk, sw.s.diskTemp ?? 0)
-                    }
-                }
-            }
-
-            // ----- bloco da rede: nome + banda, setas ↑/↓ próximas, sinal e IP ocultável -----
-            Rectangle {
-                visible: !sw.compact
-                Layout.fillWidth: true
-                Layout.preferredHeight: netCol.implicitHeight + 20
-                radius: 13
-                color: Qt.rgba(1, 1, 1, 0.026)
-                border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.055)
-
-                ColumnLayout {
-                    id: netCol
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: 11
-                    spacing: 6
-
-                    // linha 1: ícone + nome da rede + banda | ↓vel ↑vel
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        Kirigami.Icon {
-                            Layout.preferredWidth: 14
-                            Layout.preferredHeight: 14
-                            source: sw.s.netType === "ethernet" ? "network-wired-symbolic" : "network-wireless-symbolic"
-                            color: sw.s.netName !== "" ? sw.t.accent : sw.t.inkFaint
-                            isMask: true
-                        }
-                        Text {
-                            Layout.maximumWidth: 136
-                            text: sw.s.netName !== "" ? sw.s.netName : "Sem rede"
-                            elide: Text.ElideRight
-                            color: sw.s.netName !== "" ? sw.t.ink : sw.t.inkDim
-                            font.family: sw.t.font
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                        }
-                        Rectangle {
-                            visible: sw.s.netBand !== ""
-                            Layout.preferredWidth: bandTxt.implicitWidth + 10
-                            Layout.preferredHeight: 16
-                            radius: 4
-                            color: Qt.rgba(1, 1, 1, 0.07)
-                            Text {
-                                id: bandTxt
-                                anchors.centerIn: parent
-                                text: sw.s.netBand
-                                color: sw.t.inkDim
-                                font.family: sw.t.font
-                                font.pixelSize: 9
-                                font.weight: Font.DemiBold
-                                font.letterSpacing: 0.3
-                            }
-                        }
-                        Item { Layout.fillWidth: true }
-                        Row {
-                            spacing: 7
-                            Text {
-                                text: "↓" + sw.s.rxText
-                                color: sw.s.netRxBps > 1024 ? sw.t.ink : sw.t.inkDim
-                                font.family: sw.t.font
-                                font.pixelSize: 11
-                                font.features: { "tnum": 1 }
-                            }
-                            Text {
-                                text: "↑" + sw.s.txText
-                                color: sw.s.netTxBps > 1024 ? sw.t.ink : sw.t.inkDim
-                                font.family: sw.t.font
-                                font.pixelSize: 11
-                                font.features: { "tnum": 1 }
-                            }
-                        }
-                    }
-
-                    // linha 2: sinal + IP local ocultável com clique
-                    RowLayout {
-                        visible: sw.s.netName !== ""
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        Text {
-                            readonly property bool weak: sw.s.netSignal !== null && sw.s.netSignal < 30
-                            text: sw.s.netSignal !== null ? (`Sinal ${sw.s.netSignal}%`) : "Conexão cabeada"
-                            color: weak ? "#ffb37a" : sw.t.inkDim
-                            font.family: sw.t.font
-                            font.pixelSize: 11
-                            font.features: { "tnum": 1 }
-                        }
-                        Item { Layout.fillWidth: true }
-                        Rectangle {
-                            visible: sw.s.netIp !== ""
-                            Layout.preferredWidth: ipRow.implicitWidth + 12
-                            Layout.preferredHeight: 20
-                            radius: 6
-                            color: ipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
-                            Behavior on color { ColorAnimation { duration: 120 } }
-
-                            Row {
-                                id: ipRow
-                                anchors.centerIn: parent
-                                spacing: 5
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: sw.cfg.StatsHideIp ? "•••.•••.•••.•••" : sw.s.netIp
-                                    color: sw.cfg.StatsHideIp ? sw.t.inkDim : sw.t.ink
-                                    font.family: sw.t.font
-                                    font.pixelSize: 11
-                                    font.letterSpacing: sw.cfg.StatsHideIp ? 0.5 : 0.0
-                                    font.features: { "tnum": 1 }
-                                }
-                                Kirigami.Icon {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 12; height: 12
-                                    source: sw.cfg.StatsHideIp ? "view-hidden-symbolic" : "view-visible-symbolic"
-                                    color: ipArea.containsMouse ? sw.t.ink : sw.t.inkDim
-                                    isMask: true
-                                }
-                            }
-                            MouseArea {
-                                id: ipArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: !sw.host.editMode
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: sw.host.wallpaper.setConfig("StatsHideIp", !sw.cfg.StatsHideIp)
-                            }
-                        }
                     }
                 }
             }

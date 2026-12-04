@@ -29,6 +29,35 @@ WallpaperItem {
     property bool userPausedVideo: false
     readonly property bool videoShouldPlay: !userPausedVideo && (!cfg.PauseWhenMaximized || desktopVisible)
 
+    property int currentHour: new Date().getHours()
+    Timer {
+        interval: 60000
+        running: true
+        repeat: true
+        onTriggered: main.currentHour = new Date().getHours()
+    }
+    readonly property string effectiveVideoUrl: {
+        const mode = cfg.VideoMode || "unico";
+        if (mode === "hora") {
+            const h = main.currentHour;
+            const pick = (h >= 5 && h < 12) ? cfg.VideoMorning
+                       : (h >= 12 && h < 18) ? cfg.VideoAfternoon
+                       : cfg.VideoNight;
+            if (pick && String(pick).trim() !== "")
+                return pick;
+        } else if (mode === "playlist") {
+            const list = main.widgets ? main.widgets.activeList : "";
+            if (list && list !== "__favoritas__") {
+                try {
+                    const map = JSON.parse(cfg.PlaylistVideos || "{}");
+                    if (map[list])
+                        return map[list];
+                } catch (e) {}
+            }
+        }
+        return cfg.VideoUrl;
+    }
+
     // ---------- vídeo ----------
     // fundo preto só até o primeiro quadro do vídeo (depois seria desenho a mais em tela cheia)
     Rectangle {
@@ -41,6 +70,8 @@ WallpaperItem {
         id: videoOutput
         anchors.fill: parent
         fillMode: VideoOutput.PreserveAspectCrop
+        opacity: main.firstFrameShown ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.InOutQuad } }
         // sem ajustes ligados, o vídeo é desenhado direto (sem custo extra)
         layer.enabled: main.effectsActive
         layer.effect: MultiEffect {
@@ -54,7 +85,7 @@ WallpaperItem {
 
     MediaPlayer {
         id: player
-        source: main.cfg.VideoUrl
+        source: main.effectiveVideoUrl
         videoOutput: videoOutput
         audioOutput: null // o vídeo é sempre mudo
         loops: MediaPlayer.Infinite
