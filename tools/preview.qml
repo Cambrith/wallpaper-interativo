@@ -48,7 +48,7 @@ Window {
             "LastTrack": "", "LastPos": 0, "CoverColors": true, "ShowLyrics": true, "LyricsOnline": false,
             "MprisEnabled": true, "ShowPomodoro": true, "PomodoroFocusMin": 25, "PomodoroShortMin": 5, "PomodoroLongMin": 15,
             "EqEnabled": true, "EqPreset": "graves", "EqBands": "5,3,0,1,2",
-            "ShowStats": true, "StatsStyle": "completo", "StatsX": 0.049, "StatsY": 0.64, "StatsInterval": 3,
+            "ShowStats": true, "StatsStyle": "completo", "StatsX": 0.049, "StatsY": 0.64, "StatsInterval": 3, "StatsHideIp": true,
             "AccentColor": "#7fc4ff"
         })
         function setConfig(k, v) { configuration[k] = v; }
@@ -58,29 +58,34 @@ Window {
         id: layer
         wallpaper: fakeWallpaper
         function fakePlaying() {
-            systemLine = "CPU 18% · RAM 60%";
+            systemLine = "CPU 18% · RAM 54%";
             stats.ready = true;
-            stats.cpu = 12;
-            stats.cpuGhz = 3.4;
-            stats.cpuTemp = 68;
-            stats.ram = 60;
-            stats.ramUsedGb = 9.3;
+            stats.cpu = 23;
+            stats.cpuGhz = 2.9;
+            stats.cpuTemp = 78;
+            stats.gpu = 14;
+            stats.gpuMhz = 333;
+            stats.ram = 54;
+            stats.ramUsedGb = 8.3;
             stats.ramTotalGb = 15.5;
-            stats.swap = 74;
-            stats.swapUsedGb = 11.9;
+            stats.swap = 44;
+            stats.swapUsedGb = 7.0;
             stats.swapTotalGb = 16.0;
             stats.swapZram = true;
             stats.disk = 56;
             stats.diskFreeGb = 270;
             stats.diskTemp = 43;
-            stats.netRxBps = 1468006;
-            stats.netTxBps = 122880;
+            stats.netRxBps = 5120;
+            stats.netTxBps = 81920;
             stats.netName = "GERIT_5G";
             stats.netType = "wifi";
-            stats.uptimeSec = 35040;
-            stats.uptimeText = "9h 44m";
-            stats.rxText = "1,4 MB/s";
-            stats.txText = "120 KB/s";
+            stats.netBand = "5 GHz";
+            stats.netSignal = 51;
+            stats.netIp = "192.168.0.111";
+            stats.uptimeSec = 36900;
+            stats.uptimeText = "10h 15m";
+            stats.rxText = "5 KB/s";
+            stats.txText = "80 KB/s";
             stats.bat = 60;
             stats.batStatus = "Not charging";
             const t = tracksAll.find(x => x.name.indexOf("In The End") >= 0) || tracksAll[0];

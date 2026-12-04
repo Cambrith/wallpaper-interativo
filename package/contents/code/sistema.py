@@ -3,12 +3,13 @@
 Dados discretos do sistema e clima para a área de trabalho.
 
 Subcomandos (imprimem JSON de uma linha):
-  stats                     CPU (%/GHz/°C), RAM, Swap/ZRAM, disco, nome da rede, tráfego, uptime e bateria
+  stats                     CPU, GPU, RAM, Swap/ZRAM, disco, rede (nome, banda, sinal, IP, tráfego), uptime e bateria
   clima <cidade> [--forcar] temperatura e condição atual via Open-Meteo (cache de 30 min)
 """
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -102,6 +103,60 @@ def _read_net_totals():
     return rx_sum, tx_sum
 
 
+def _read_wifi_details():
+    try:
+        r = subprocess.run(
+            ["nmcli", "-t", "-f", "IN-USE,SIGNAL,FREQ", "device", "wifi", "list", "--rescan", "no"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if r.returncode != 0:
+            return None, ""
+    except (OSError, subprocess.SubprocessError):
+        return None, ""
+    for line in r.stdout.splitlines():
+        if not line.startswith("*:"):
+            continue
+        parts = line.split(":")
+        if len(parts) < 3:
+            continue
+        try:
+            sig = max(0, min(100, int(parts[1])))
+        except ValueError:
+            sig = None
+        m = re.search(r"(\d+)", parts[2])
+        freq = int(m.group(1)) if m else 0
+        if freq >= 5900:
+            band = "6 GHz"
+        elif freq >= 4900:
+            band = "5 GHz"
+        elif freq > 0:
+            band = "2,4 GHz"
+        else:
+            band = ""
+        return sig, band
+    return None, ""
+
+
+def _read_dev_ip(dev):
+    if not dev:
+        return ""
+    try:
+        r = subprocess.run(
+            ["ip", "-4", "-br", "addr", "show", "dev", dev],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if r.returncode != 0:
+            return ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})/\d+", r.stdout)
+    return m.group(1) if m else ""
+
+
 def _query_active_net():
     try:
         r = subprocess.run(
@@ -111,11 +166,11 @@ def _query_active_net():
             timeout=2,
         )
         if r.returncode != 0:
-            return "", ""
+            return "", "", "", None, ""
     except (OSError, subprocess.SubprocessError):
-        return "", ""
+        return "", "", "", None, ""
 
-    chosen_name, chosen_type = "", ""
+    chosen = None
     for line in r.stdout.splitlines():
         if line.count(":") < 2:
             continue
@@ -125,20 +180,54 @@ def _query_active_net():
         if any(dev == p or dev.startswith(p) for p in NET_IGNORE_PREFIXES):
             continue
         if ctype == "802-11-wireless":
-            return name, "wifi"
-        if ctype == "802-3-ethernet" and not chosen_name:
-            chosen_name, chosen_type = name, "ethernet"
-        elif not chosen_name:
-            chosen_name, chosen_type = name, "wifi"
-    return chosen_name, chosen_type
+            chosen = (name, "wifi", dev)
+            break
+        if ctype == "802-3-ethernet" and chosen is None:
+            chosen = (name, "ethernet", dev)
+        elif chosen is None:
+            chosen = (name, "wifi", dev)
+
+    if not chosen:
+        return "", "", "", None, ""
+
+    name, ntype, dev = chosen
+    if ntype == "wifi":
+        sig, band = _read_wifi_details()
+    else:
+        sig, band = None, "Cabo"
+    ip_addr = _read_dev_ip(dev)
+    return name, ntype, band, sig, ip_addr
 
 
-def read_cpu_and_net(cache_path=CPU_CACHE):
+def _read_gpu_hw():
+    drm = Path("/sys/class/drm")
+    if not drm.exists():
+        return None, None
+    for rc6_path in sorted(drm.glob("card*/gt/gt0/rc6_residency_ms")):
+        try:
+            rc6_ms = int(rc6_path.read_text().strip())
+        except (OSError, ValueError):
+            continue
+        card_dir = rc6_path.parent.parent.parent
+        mhz = None
+        for fp in (rc6_path.parent / "rps_act_freq_mhz", card_dir / "gt_act_freq_mhz"):
+            if fp.exists():
+                try:
+                    mhz = int(fp.read_text().strip())
+                    break
+                except (OSError, ValueError):
+                    continue
+        return rc6_ms, mhz
+    return None, None
+
+
+def read_cpu_gpu_and_net(cache_path=CPU_CACHE):
     line = Path("/proc/stat").read_text().splitlines()[0]
     parts = [int(x) for x in line.split()[1:]]
     total = sum(parts)
     idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
     rx_now, tx_now = _read_net_totals()
+    rc6_now, gpu_mhz = _read_gpu_hw()
     now = time.monotonic()
 
     prev = _read_prev_sample(cache_path)
@@ -146,24 +235,30 @@ def read_cpu_and_net(cache_path=CPU_CACHE):
     if "net_ts" in prev and 0.0 <= (now - float(prev["net_ts"])) < NET_NAME_TTL:
         net_name = prev.get("net_name", "")
         net_type = prev.get("net_type", "")
+        net_band = prev.get("net_band", "")
+        net_signal = prev.get("net_signal", None)
+        net_ip = prev.get("net_ip", "")
         net_ts = float(prev["net_ts"])
     else:
-        net_name, net_type = _query_active_net()
+        net_name, net_type, net_band, net_signal, net_ip = _query_active_net()
         net_ts = now
 
-    _write_atomic(
-        cache_path,
-        {
-            "total": total,
-            "idle": idle,
-            "rx": rx_now,
-            "tx": tx_now,
-            "ts": now,
-            "net_name": net_name,
-            "net_type": net_type,
-            "net_ts": net_ts,
-        },
-    )
+    sample = {
+        "total": total,
+        "idle": idle,
+        "rx": rx_now,
+        "tx": tx_now,
+        "ts": now,
+        "net_name": net_name,
+        "net_type": net_type,
+        "net_band": net_band,
+        "net_signal": net_signal,
+        "net_ip": net_ip,
+        "net_ts": net_ts,
+    }
+    if rc6_now is not None:
+        sample["gpu_rc6"] = rc6_now
+    _write_atomic(cache_path, sample)
 
     cpu = 0
     if "total" in prev and "idle" in prev:
@@ -173,13 +268,18 @@ def read_cpu_and_net(cache_path=CPU_CACHE):
             cpu = max(0, min(100, round((dt - di) * 100 / dt)))
 
     rx_bps, tx_bps = 0, 0
-    if "rx" in prev and "tx" in prev and "ts" in prev:
+    gpu_pct = 0 if rc6_now is not None else None
+    if "ts" in prev:
         elapsed = now - float(prev["ts"])
         if 0.2 <= elapsed <= 60.0:
-            rx_bps = max(0, round((rx_now - prev["rx"]) / elapsed))
-            tx_bps = max(0, round((tx_now - prev["tx"]) / elapsed))
+            if "rx" in prev and "tx" in prev:
+                rx_bps = max(0, round((rx_now - prev["rx"]) / elapsed))
+                tx_bps = max(0, round((tx_now - prev["tx"]) / elapsed))
+            if rc6_now is not None and "gpu_rc6" in prev:
+                d_rc6 = max(0, rc6_now - int(prev["gpu_rc6"]))
+                gpu_pct = max(0, min(100, round(100.0 * (1.0 - d_rc6 / (elapsed * 1000.0)))))
 
-    return cpu, rx_bps, tx_bps, net_name, net_type
+    return cpu, gpu_pct, gpu_mhz, rx_bps, tx_bps, net_name, net_type, net_band, net_signal, net_ip
 
 
 def read_cpu_ghz():
@@ -322,7 +422,7 @@ def read_uptime_sec():
 
 
 def cmd_stats():
-    cpu, rx_bps, tx_bps, net_name, net_type = read_cpu_and_net()
+    cpu, gpu_pct, gpu_mhz, rx_bps, tx_bps, net_name, net_type, net_band, net_signal, net_ip = read_cpu_gpu_and_net()
     ram_pct, ram_used_gb, ram_total_gb, swap_pct, swap_used_gb, swap_total_gb, swap_zram = read_mem_and_swap()
     cpu_temp, disk_temp = read_temps()
     disk_pct, disk_free_gb = read_disk()
@@ -332,6 +432,8 @@ def cmd_stats():
         "cpu": cpu,
         "cpu_ghz": read_cpu_ghz(),
         "cpu_temp": cpu_temp,
+        "gpu": gpu_pct,
+        "gpu_mhz": gpu_mhz,
         "ram": ram_pct,
         "ram_used_gb": ram_used_gb,
         "ram_total_gb": ram_total_gb,
@@ -346,6 +448,9 @@ def cmd_stats():
         "net_tx_bps": tx_bps,
         "net_name": net_name,
         "net_type": net_type,
+        "net_band": net_band,
+        "net_signal": net_signal,
+        "net_ip": net_ip,
         "uptime_sec": read_uptime_sec(),
         "bat": bat,
         "bat_status": bat_status,

@@ -37,7 +37,7 @@ Rectangle {
         { id: "relogio", name: "Relógio", icon: "clock-symbolic", desc: "Hora, data, posição e estilo do relógio." },
         { id: "player", name: "Player", icon: "media-playlist-play-symbolic", desc: "Aparência e comportamento do player de música." },
         { id: "musicas", name: "Biblioteca", icon: "folder-music-symbolic", desc: "Pasta, playlists e dados de cada faixa." },
-        { id: "sistema", name: "Sistema", icon: "computer-symbolic", desc: "CPU, memória, swap, disco, rede e temperatura." },
+        { id: "sistema", name: "Sistema", icon: "computer-symbolic", desc: "CPU, GPU, memória, swap, disco e rede." },
         { id: "aparencia", name: "Aparência", icon: "games-config-theme-symbolic", desc: "Organização dos widgets e cor de destaque." }
     ]
     readonly property var current: sections.find(s => s.id === section)
@@ -1089,7 +1089,8 @@ Rectangle {
                         spacing: 0
                         Group {
                             title: "Exibição"
-                            ToggleRow { label: "Mostrar cartão do sistema"; desc: "CPU, memória, swap, disco, rede e temperatura"; key: "ShowStats" }
+                            ToggleRow { label: "Mostrar cartão do sistema"; desc: "CPU, GPU, memória, swap, disco e rede"; key: "ShowStats" }
+                            ToggleRow { label: "Ocultar IP local"; desc: "Mostra o IP mascarado; clique nele no cartão para revelar"; key: "StatsHideIp"; enabledIf: !!panel.cfg.ShowStats }
                             Row2 {
                                 label: "Estilo"
                                 enabledIf: !!panel.cfg.ShowStats

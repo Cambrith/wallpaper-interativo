@@ -289,6 +289,8 @@ Item {
         property int cpu: 0
         property var cpuGhz: null
         property var cpuTemp: null
+        property var gpu: null
+        property var gpuMhz: null
         property int ram: 0
         property real ramUsedGb: 0
         property real ramTotalGb: 0
@@ -303,6 +305,9 @@ Item {
         property int netTxBps: 0
         property string netName: ""
         property string netType: ""
+        property string netBand: ""
+        property var netSignal: null
+        property string netIp: ""
         property int uptimeSec: 0
         property string uptimeText: ""
         property string rxText: "0 KB/s"
@@ -318,6 +323,8 @@ Item {
             stats.cpu = r.cpu ?? 0;
             stats.cpuGhz = (typeof r.cpu_ghz === "number") ? r.cpu_ghz : null;
             stats.cpuTemp = r.cpu_temp !== undefined ? r.cpu_temp : null;
+            stats.gpu = (typeof r.gpu === "number") ? r.gpu : null;
+            stats.gpuMhz = (typeof r.gpu_mhz === "number") ? r.gpu_mhz : null;
             stats.ram = r.ram ?? 0;
             stats.ramUsedGb = r.ram_used_gb ?? 0;
             stats.ramTotalGb = r.ram_total_gb ?? 0;
@@ -332,6 +339,9 @@ Item {
             stats.netTxBps = r.net_tx_bps ?? 0;
             stats.netName = r.net_name || "";
             stats.netType = r.net_type || "";
+            stats.netBand = r.net_band || "";
+            stats.netSignal = (typeof r.net_signal === "number") ? r.net_signal : null;
+            stats.netIp = r.net_ip || "";
             stats.uptimeSec = r.uptime_sec ?? 0;
             stats.uptimeText = fmtUptime(stats.uptimeSec);
             stats.rxText = fmtSpeed(stats.netRxBps);

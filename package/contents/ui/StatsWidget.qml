@@ -1,8 +1,8 @@
 /*
- * Cartão arquitetural de telemetria do sistema:
- * - Blocos principais em 2 colunas (CPU e Memória com valor em destaque)
- * - Bloco secundário agrupado (Swap/ZRAM e Disco)
- * - Rodapé com o nome real da rede ativa (Wi-Fi/cabo) e tráfego ao vivo
+ * Cartão arquitetural de telemetria do sistema (380 px, simétrico ao player):
+ * - 3 blocos principais lado a lado: CPU, GPU e Memória
+ * - Bloco agrupado: Swap/ZRAM e Disco
+ * - Bloco da rede ativa em 2 linhas: nome + banda, tráfego ↑/↓ compacto, sinal e IP ocultável
  */
 import QtQuick
 import QtQuick.Layouts
@@ -25,7 +25,7 @@ Movable {
     Behavior on opacity { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
     visible: !!cfg.ShowStats && opacity > 0.005
 
-    width: compact ? 280 : 344
+    width: compact ? 290 : 380
     height: card.height
 
     function barColor(pct, temp) {
@@ -66,7 +66,7 @@ Movable {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: sw.compact ? 14 : 17
-            spacing: sw.compact ? 10 : 12
+            spacing: sw.compact ? 10 : 11
 
             // ----- cabeçalho -----
             RowLayout {
@@ -130,10 +130,10 @@ Movable {
                 }
             }
 
-            // ----- blocos principais: CPU e Memória lado a lado -----
+            // ----- blocos principais: CPU, GPU e Memória lado a lado -----
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                spacing: 8
 
                 HeroTile {
                     title: "CPU"
@@ -145,12 +145,22 @@ Movable {
                 }
 
                 HeroTile {
+                    visible: sw.s.gpu !== null
+                    title: "GPU"
+                    pct: sw.s.gpu ?? 0
+                    badge: ""
+                    badgeWarm: false
+                    subtitle: sw.s.gpuMhz !== null ? (sw.s.gpuMhz + " MHz") : "Gráficos"
+                    fillColor: sw.barColor(sw.s.gpu ?? 0, 0)
+                }
+
+                HeroTile {
                     title: "MEMÓRIA"
                     pct: sw.s.ram
                     badge: ""
                     badgeWarm: false
                     subtitle: sw.s.ramTotalGb > 0
-                        ? (`${sw.host.fmtGb(sw.s.ramUsedGb)} / ${sw.host.fmtGb(sw.s.ramTotalGb)} GB`)
+                        ? (`${sw.host.fmtGb(sw.s.ramUsedGb)}/${sw.host.fmtGb(sw.s.ramTotalGb)} GB`)
                         : "RAM"
                     fillColor: sw.barColor(sw.s.ram, 0)
                 }
@@ -160,7 +170,7 @@ Movable {
             Rectangle {
                 visible: !sw.compact
                 Layout.fillWidth: true
-                Layout.preferredHeight: secCol.implicitHeight + 22
+                Layout.preferredHeight: secCol.implicitHeight + 20
                 radius: 13
                 color: Qt.rgba(1, 1, 1, 0.026)
                 border.width: 1
@@ -172,7 +182,7 @@ Movable {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 11
-                    spacing: 9
+                    spacing: 8
 
                     SecondaryRow {
                         visible: sw.s.swapTotalGb > 0
@@ -202,42 +212,136 @@ Movable {
                 }
             }
 
-            // ----- rodapé: nome da rede ativa + velocidade -----
-            RowLayout {
+            // ----- bloco da rede: nome + banda, setas ↑/↓ próximas, sinal e IP ocultável -----
+            Rectangle {
                 visible: !sw.compact
                 Layout.fillWidth: true
-                Layout.topMargin: 1
-                spacing: 7
+                Layout.preferredHeight: netCol.implicitHeight + 20
+                radius: 13
+                color: Qt.rgba(1, 1, 1, 0.026)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.055)
 
-                Kirigami.Icon {
-                    Layout.preferredWidth: 14
-                    Layout.preferredHeight: 14
-                    source: sw.s.netType === "ethernet" ? "network-wired-symbolic" : "network-wireless-symbolic"
-                    color: sw.s.netName !== "" ? sw.t.accent : sw.t.inkFaint
-                    isMask: true
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: sw.s.netName !== "" ? sw.s.netName : "Sem rede"
-                    elide: Text.ElideRight
-                    color: sw.s.netName !== "" ? sw.t.ink : sw.t.inkDim
-                    font.family: sw.t.font
-                    font.pixelSize: 12
-                    font.weight: Font.Medium
-                }
-                Text {
-                    text: "↓ " + sw.s.rxText
-                    color: sw.s.netRxBps > 1024 ? sw.t.ink : sw.t.inkDim
-                    font.family: sw.t.font
-                    font.pixelSize: 11
-                    font.features: { "tnum": 1 }
-                }
-                Text {
-                    text: "↑ " + sw.s.txText
-                    color: sw.s.netTxBps > 1024 ? sw.t.ink : sw.t.inkDim
-                    font.family: sw.t.font
-                    font.pixelSize: 11
-                    font.features: { "tnum": 1 }
+                ColumnLayout {
+                    id: netCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 11
+                    spacing: 6
+
+                    // linha 1: ícone + nome da rede + banda | ↓vel ↑vel
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Kirigami.Icon {
+                            Layout.preferredWidth: 14
+                            Layout.preferredHeight: 14
+                            source: sw.s.netType === "ethernet" ? "network-wired-symbolic" : "network-wireless-symbolic"
+                            color: sw.s.netName !== "" ? sw.t.accent : sw.t.inkFaint
+                            isMask: true
+                        }
+                        Text {
+                            Layout.maximumWidth: 136
+                            text: sw.s.netName !== "" ? sw.s.netName : "Sem rede"
+                            elide: Text.ElideRight
+                            color: sw.s.netName !== "" ? sw.t.ink : sw.t.inkDim
+                            font.family: sw.t.font
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Rectangle {
+                            visible: sw.s.netBand !== ""
+                            Layout.preferredWidth: bandTxt.implicitWidth + 10
+                            Layout.preferredHeight: 16
+                            radius: 4
+                            color: Qt.rgba(1, 1, 1, 0.07)
+                            Text {
+                                id: bandTxt
+                                anchors.centerIn: parent
+                                text: sw.s.netBand
+                                color: sw.t.inkDim
+                                font.family: sw.t.font
+                                font.pixelSize: 9
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.3
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                        Row {
+                            spacing: 7
+                            Text {
+                                text: "↓" + sw.s.rxText
+                                color: sw.s.netRxBps > 1024 ? sw.t.ink : sw.t.inkDim
+                                font.family: sw.t.font
+                                font.pixelSize: 11
+                                font.features: { "tnum": 1 }
+                            }
+                            Text {
+                                text: "↑" + sw.s.txText
+                                color: sw.s.netTxBps > 1024 ? sw.t.ink : sw.t.inkDim
+                                font.family: sw.t.font
+                                font.pixelSize: 11
+                                font.features: { "tnum": 1 }
+                            }
+                        }
+                    }
+
+                    // linha 2: sinal + IP local ocultável com clique
+                    RowLayout {
+                        visible: sw.s.netName !== ""
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            readonly property bool weak: sw.s.netSignal !== null && sw.s.netSignal < 30
+                            text: sw.s.netSignal !== null ? (`Sinal ${sw.s.netSignal}%`) : "Conexão cabeada"
+                            color: weak ? "#ffb37a" : sw.t.inkDim
+                            font.family: sw.t.font
+                            font.pixelSize: 11
+                            font.features: { "tnum": 1 }
+                        }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            visible: sw.s.netIp !== ""
+                            Layout.preferredWidth: ipRow.implicitWidth + 12
+                            Layout.preferredHeight: 20
+                            radius: 6
+                            color: ipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            Row {
+                                id: ipRow
+                                anchors.centerIn: parent
+                                spacing: 5
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: sw.cfg.StatsHideIp ? "•••.•••.•••.•••" : sw.s.netIp
+                                    color: sw.cfg.StatsHideIp ? sw.t.inkDim : sw.t.ink
+                                    font.family: sw.t.font
+                                    font.pixelSize: 11
+                                    font.letterSpacing: sw.cfg.StatsHideIp ? 0.5 : 0.0
+                                    font.features: { "tnum": 1 }
+                                }
+                                Kirigami.Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 12; height: 12
+                                    source: sw.cfg.StatsHideIp ? "view-hidden-symbolic" : "view-visible-symbolic"
+                                    color: ipArea.containsMouse ? sw.t.ink : sw.t.inkDim
+                                    isMask: true
+                                }
+                            }
+                            MouseArea {
+                                id: ipArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !sw.host.editMode
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: sw.host.wallpaper.setConfig("StatsHideIp", !sw.cfg.StatsHideIp)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -253,7 +357,7 @@ Movable {
         property color fillColor: sw.t.accent
 
         Layout.fillWidth: true
-        Layout.preferredHeight: htCol.implicitHeight + 22
+        Layout.preferredHeight: htCol.implicitHeight + 20
         radius: 13
         color: Qt.rgba(1, 1, 1, 0.036)
         border.width: 1
@@ -264,8 +368,8 @@ Movable {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 11
-            spacing: 4
+            anchors.margins: 10
+            spacing: 3
 
             RowLayout {
                 Layout.fillWidth: true
@@ -284,7 +388,7 @@ Movable {
                     text: ht.badge
                     color: ht.badgeWarm ? "#ffb37a" : sw.t.inkDim
                     font.family: sw.t.font
-                    font.pixelSize: 11
+                    font.pixelSize: 10
                     font.weight: ht.badgeWarm ? Font.Medium : Font.Normal
                     font.features: { "tnum": 1 }
                 }
@@ -294,7 +398,7 @@ Movable {
                 text: ht.pct + "%"
                 color: sw.t.ink
                 font.family: sw.t.font
-                font.pixelSize: 23
+                font.pixelSize: 22
                 font.weight: Font.DemiBold
                 font.letterSpacing: -0.5
                 font.features: { "tnum": 1 }

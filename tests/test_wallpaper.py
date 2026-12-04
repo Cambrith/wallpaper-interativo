@@ -95,6 +95,8 @@ class TestSistema(unittest.TestCase):
         self.assertIsInstance(res["swap_total_gb"], float)
         self.assertIsInstance(res["swap_zram"], bool)
         self.assertTrue(res["cpu_ghz"] is None or isinstance(res["cpu_ghz"], float))
+        self.assertTrue(res["gpu"] is None or (isinstance(res["gpu"], int) and 0 <= res["gpu"] <= 100))
+        self.assertTrue(res["gpu_mhz"] is None or isinstance(res["gpu_mhz"], int))
         self.assertIsInstance(res["disk"], int)
         self.assertGreaterEqual(res["disk"], 0)
         self.assertLessEqual(res["disk"], 100)
@@ -107,6 +109,9 @@ class TestSistema(unittest.TestCase):
         self.assertGreaterEqual(res["net_tx_bps"], 0)
         self.assertIsInstance(res["net_name"], str)
         self.assertIn(res["net_type"], ("", "wifi", "ethernet"))
+        self.assertIsInstance(res["net_band"], str)
+        self.assertTrue(res["net_signal"] is None or (0 <= res["net_signal"] <= 100))
+        self.assertIsInstance(res["net_ip"], str)
         self.assertIsInstance(res["bat_status"], str)
         self.assertTrue(res["bat"] is None or (0 <= res["bat"] <= 100))
 

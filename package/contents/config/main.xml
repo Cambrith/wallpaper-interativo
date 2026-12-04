@@ -91,6 +91,7 @@
     <entry name="StatsX" type="Double"><default>0.049</default></entry>
     <entry name="StatsY" type="Double"><default>0.64</default></entry>
     <entry name="StatsInterval" type="Int"><default>3</default></entry>
+    <entry name="StatsHideIp" type="Bool"><default>true</default></entry>
 
     <!-- Aparência dos controles -->
     <entry name="AccentColor" type="String"><default>#7fc4ff</default></entry>
