@@ -69,9 +69,17 @@ Window {
             weather.windKmh = 14;
             weather.desc = "Parcialmente nublado";
             weather.icon = "weather-clouds-symbolic";
+            weather.rainingNow = false;
             weather.rainLikely = true;
             weather.rainShort = "Chuva às 17h (70%)";
-            weather.rainDetail = "Chance de chuva de 75% nas próximas 12h (pico às 18h)";
+            weather.rainDetail = "Chance de chuva de 75% nas próximas 12h (pico às 18h · ~4,2 mm)";
+            weather.todayMin = 17;
+            weather.todayMax = 26;
+            weather.precipToday = "4,2 mm";
+            weather.uvText = "6 · Alto";
+            weather.sunLabel = "Pôr do sol";
+            weather.sunTime = "18:42";
+            weather.updatedAt = "20:25";
             weather.hourly = [
                 { hora: "16h", temp: 24, prob: 35, icon: "weather-clouds-symbolic" },
                 { hora: "18h", temp: 22, prob: 75, icon: "weather-showers-symbolic" },

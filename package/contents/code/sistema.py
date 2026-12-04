@@ -99,6 +99,27 @@ def wmo_icon(code, is_day=1):
     return "weather-few-clouds-symbolic" if day else "weather-few-clouds-night-symbolic"
 
 
+def _uv_label(uv):
+    if uv < 3:
+        return "Baixo"
+    if uv < 6:
+        return "Moderado"
+    if uv < 8:
+        return "Alto"
+    if uv < 11:
+        return "Muito alto"
+    return "Extremo"
+
+
+def _fmt_mm(val):
+    v = max(0.0, float(val or 0.0))
+    if v < 0.05:
+        return "0 mm"
+    if v < 10:
+        return f"{v:.1f}".replace(".", ",") + " mm"
+    return f"{round(v)} mm"
+
+
 def _summarize_rain(cur, hourly, cur_time):
     try:
         cur_code = int(cur.get("weather_code"))
@@ -109,6 +130,7 @@ def _summarize_rain(cur, hourly, cur_time):
 
     times = hourly.get("time") or []
     probs = hourly.get("precipitation_probability") or []
+    precips = hourly.get("precipitation") or []
     codes = hourly.get("weather_code") or []
 
     prefix = str(cur_time or "")[:13]
@@ -123,8 +145,11 @@ def _summarize_rain(cur, hourly, cur_time):
     max_prob = 0
     max_hh = ""
     first_rain = None
+    next12_mm = 0.0
     for i in range(start, end):
         p = int(round(float(probs[i] or 0)))
+        if i < len(precips) and precips[i] is not None:
+            next12_mm += max(0.0, float(precips[i]))
         c = -1
         if i < len(codes):
             try:
@@ -140,17 +165,18 @@ def _summarize_rain(cur, hourly, cur_time):
 
     if raining_now:
         if cur_code in (95, 96, 99):
-            short = "Tempestade agora"
+            short = "Tempestade"
         elif cur_code in (65, 67, 82) or cur_precip >= 2.5:
-            short = "Chovendo forte agora"
+            short = "Chuva forte"
         else:
-            short = "Chovendo agora"
+            short = "Chovendo"
+        cur_mm_part = f" ({_fmt_mm(cur_precip)}/h)" if cur_precip >= 0.1 else ""
         detail = (
-            f"{short} · chance de até {max_prob}% nas próximas horas"
+            f"{short} agora{cur_mm_part} · até {max_prob}% nas próximas horas"
             if max_prob > 0
-            else f"{short} no momento"
+            else f"{short} agora{cur_mm_part}"
         )
-        return True, short, detail, start
+        return True, True, short, detail, start
 
     if first_rain is not None:
         idx, hh, prob = first_rain
@@ -160,12 +186,13 @@ def _summarize_rain(cur, hourly, cur_time):
             if idx == start
             else f"Chuva às {hh}h ({show_prob}%)"
         )
+        mm_part = f" · ~{_fmt_mm(next12_mm)}" if next12_mm >= 0.1 else ""
         detail = (
-            f"Chance de chuva de {max_prob}% nas próximas 12h (pico às {max_hh}h)"
+            f"Chance de chuva de {max_prob}% nas próximas 12h (pico às {max_hh}h{mm_part})"
             if max_hh
-            else f"Chance de chuva de {max_prob}% nas próximas 12h"
+            else f"Chance de chuva de {max_prob}% nas próximas 12h{mm_part}"
         )
-        return True, short, detail, start
+        return False, True, short, detail, start
 
     if max_prob >= 30:
         short = f"Chance de chuva ({max_prob}%)"
@@ -174,7 +201,7 @@ def _summarize_rain(cur, hourly, cur_time):
             if max_hh
             else f"Possibilidade leve a moderada ({max_prob}%)"
         )
-        return False, short, detail, start
+        return False, False, short, detail, start
 
     short = "Sem previsão de chuva"
     detail = (
@@ -182,7 +209,7 @@ def _summarize_rain(cur, hourly, cur_time):
         if end > start
         else "Sem previsão de chuva no momento"
     )
-    return False, short, detail, start
+    return False, False, short, detail, start
 
 
 def _write_atomic(path, obj):
@@ -593,7 +620,7 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
     except (OSError, ValueError):
         cache = {}
     cached = cache.get(key)
-    if not force and cached and cached.get("v") == 2 and (now - cached.get("ts", 0)) < WEATHER_TTL:
+    if not force and cached and cached.get("v") == 3 and (now - cached.get("ts", 0)) < WEATHER_TTL:
         return {"ok": True, **cached, "cache": True}
     try:
         def _geo_search(q):
@@ -614,8 +641,8 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
                 "latitude": place["latitude"],
                 "longitude": place["longitude"],
                 "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m",
-                "hourly": "temperature_2m,precipitation_probability,precipitation,weather_code",
-                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "hourly": "temperature_2m,precipitation_probability,precipitation,weather_code,uv_index",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,uv_index_max,sunrise,sunset",
                 "forecast_days": 4,
                 "timezone": "auto",
             }
@@ -637,7 +664,7 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
         desc = wmo_desc(code)
         icon = wmo_icon(code, is_day)
 
-        rain_likely, rain_short, rain_detail, start_idx = _summarize_rain(
+        rain_now, rain_likely, rain_short, rain_detail, start_idx = _summarize_rain(
             cur, hourly_raw, cur.get("time")
         )
 
@@ -645,6 +672,7 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
         h_temps = hourly_raw.get("temperature_2m") or []
         h_probs = hourly_raw.get("precipitation_probability") or []
         h_codes = hourly_raw.get("weather_code") or []
+        h_uv = hourly_raw.get("uv_index") or []
         hourly_slots = []
         for idx in range(start_idx + 1, min(len(h_times), start_idx + 13), 2):
             t_str = str(h_times[idx])
@@ -669,6 +697,26 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
         d_max = daily_raw.get("temperature_2m_max") or []
         d_min = daily_raw.get("temperature_2m_min") or []
         d_probs = daily_raw.get("precipitation_probability_max") or []
+        d_precip_sum = daily_raw.get("precipitation_sum") or []
+        d_sunrise = daily_raw.get("sunrise") or []
+        d_sunset = daily_raw.get("sunset") or []
+
+        today_min = round(float(d_min[0])) if d_min and d_min[0] is not None else temp
+        today_max = round(float(d_max[0])) if d_max and d_max[0] is not None else temp
+        precip_today = _fmt_mm(d_precip_sum[0] if d_precip_sum else 0)
+
+        uv_raw = float(h_uv[start_idx] or 0) if (is_day and start_idx < len(h_uv) and h_uv[start_idx] is not None) else 0.0
+        uv_index = max(0, round(uv_raw))
+        uv_text = f"{uv_index} · {_uv_label(uv_index)}"
+
+        if is_day:
+            sun_label = "Pôr do sol"
+            raw_sun = str(d_sunset[0]) if d_sunset else ""
+        else:
+            sun_label = "Nascer do sol"
+            raw_sun = str(d_sunrise[1]) if len(d_sunrise) > 1 else (str(d_sunrise[0]) if d_sunrise else "")
+        sun_time = raw_sun[11:16] if len(raw_sun) >= 16 else "--"
+
         daily_slots = []
         for idx in range(1, min(len(d_times), 4)):
             try:
@@ -693,7 +741,7 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
         resolved = f"{name}, {admin1}" if admin1 and admin1.casefold() != name.casefold() else name
 
         entry = {
-            "v": 2,
+            "v": 3,
             "temp": temp,
             "feels_like": feels_like,
             "humidity": humidity,
@@ -701,9 +749,18 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
             "is_day": is_day,
             "desc": desc,
             "icon": icon,
+            "raining_now": rain_now,
             "rain_likely": rain_likely,
             "rain_short": rain_short,
             "rain_detail": rain_detail,
+            "today_min": today_min,
+            "today_max": today_max,
+            "precip_today": precip_today,
+            "uv_index": uv_index,
+            "uv_text": uv_text,
+            "sun_label": sun_label,
+            "sun_time": sun_time,
+            "updated_at": datetime.datetime.now().strftime("%H:%M"),
             "hourly": hourly_slots,
             "daily": daily_slots,
             "cidade": resolved,
@@ -714,7 +771,7 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
         _write_atomic(cache_path, cache)
         return {"ok": True, **entry}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        if cached and cached.get("v") == 2:
+        if cached and cached.get("v") == 3:
             return {"ok": True, **cached, "stale": True}
         return {"ok": False, "erro": "Sem conexão para atualizar o clima"}
 

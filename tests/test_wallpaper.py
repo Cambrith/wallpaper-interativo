@@ -174,8 +174,8 @@ class TestSistema(unittest.TestCase):
         self.assertEqual(sistema.wmo_icon(95, 1), "weather-storm-symbolic")
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp) / "clima.json"
-            # cache legado v1 deve ser ignorado para atualizar ao formato v2
-            cache.write_text(json.dumps({"campinas": {"temp": 19, "desc": "Nublado", "ts": time.time()}}))
+            # cache legado v2 deve ser ignorado para atualizar ao formato v3
+            cache.write_text(json.dumps({"campinas": {"v": 2, "temp": 19, "desc": "Nublado", "ts": time.time()}}))
             calls = []
 
             def fake_fetch(url):
@@ -203,7 +203,9 @@ class TestSistema(unittest.TestCase):
                         "time": [f"2026-12-04T{h:02d}:00" for h in range(15, 24)] + [f"2026-12-05T{h:02d}:00" for h in range(0, 6)],
                         "temperature_2m": [24, 24, 23, 22, 21, 20, 19, 19, 18, 18, 17, 17, 17, 17, 17],
                         "precipitation_probability": [20, 35, 70, 80, 60, 40, 20, 15, 10, 10, 10, 10, 10, 10, 10],
+                        "precipitation": [0.0, 0.2, 1.4, 2.1, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                         "weather_code": [2, 2, 61, 63, 61, 3, 2, 2, 1, 1, 0, 0, 0, 0, 0],
+                        "uv_index": [6.1, 4.8, 2.5, 0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                     },
                     "daily": {
                         "time": ["2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"],
@@ -211,6 +213,10 @@ class TestSistema(unittest.TestCase):
                         "temperature_2m_max": [26.2, 24.1, 28.4, 25.0],
                         "temperature_2m_min": [17.4, 16.8, 15.9, 17.2],
                         "precipitation_probability_max": [80, 75, 10, 30],
+                        "precipitation_sum": [4.2, 6.5, 0.0, 0.8],
+                        "uv_index_max": [7.2, 5.4, 8.1, 6.0],
+                        "sunrise": ["2026-12-04T05:21", "2026-12-05T05:22", "2026-12-06T05:22", "2026-12-07T05:23"],
+                        "sunset": ["2026-12-04T18:42", "2026-12-05T18:43", "2026-12-06T18:43", "2026-12-07T18:44"],
                     },
                 }
 
@@ -223,16 +229,25 @@ class TestSistema(unittest.TestCase):
             self.assertEqual(r1["desc"], "Parcialmente nublado")
             self.assertEqual(r1["icon"], "weather-clouds-symbolic")
             self.assertEqual(r1["cidade"], "Campinas, São Paulo")
+            self.assertFalse(r1["raining_now"])
             self.assertTrue(r1["rain_likely"])
             self.assertEqual(r1["rain_short"], "Chuva às 17h (70%)")
             self.assertIn("80%", r1["rain_detail"])
+            self.assertIn("4,2 mm", r1["rain_detail"])
+            self.assertEqual(r1["today_min"], 17)
+            self.assertEqual(r1["today_max"], 26)
+            self.assertEqual(r1["precip_today"], "4,2 mm")
+            self.assertEqual(r1["uv_text"], "6 · Alto")
+            self.assertEqual(r1["sun_label"], "Pôr do sol")
+            self.assertEqual(r1["sun_time"], "18:42")
+            self.assertRegex(r1["updated_at"], r"^\d{2}:\d{2}$")
             self.assertEqual(len(r1["hourly"]), 6)
             self.assertEqual(r1["hourly"][0]["hora"], "16h")
             self.assertEqual(len(r1["daily"]), 3)
             self.assertEqual(r1["daily"][0]["dia"], "Sáb")
             self.assertEqual(len(calls), 2)
 
-            # segunda chamada usa cache v2
+            # segunda chamada usa cache v3
             r2 = sistema.cmd_clima("campinas", cache_path=cache, fetch_fn=fake_fetch)
             self.assertTrue(r2.get("cache"))
             self.assertEqual(len(calls), 2)

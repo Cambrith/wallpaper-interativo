@@ -309,9 +309,17 @@ Item {
         property int windKmh: 0
         property string desc: ""
         property string icon: "weather-few-clouds-symbolic"
+        property bool rainingNow: false
         property string rainShort: ""
         property string rainDetail: ""
         property bool rainLikely: false
+        property int todayMin: 0
+        property int todayMax: 0
+        property string precipToday: "0 mm"
+        property string uvText: "0 · Baixo"
+        property string sunLabel: "Pôr do sol"
+        property string sunTime: "--"
+        property string updatedAt: ""
         property var hourly: []
         property var daily: []
         property int ts: 0
@@ -440,15 +448,25 @@ Item {
                 layer.weather.windKmh = Number(r.wind_kmh || 0);
                 layer.weather.desc = r.desc || "";
                 layer.weather.icon = r.icon || "weather-few-clouds-symbolic";
+                layer.weather.rainingNow = !!r.raining_now;
                 layer.weather.rainShort = r.rain_short || r.desc || "";
                 layer.weather.rainDetail = r.rain_detail || "";
                 layer.weather.rainLikely = !!r.rain_likely;
+                layer.weather.todayMin = Number(r.today_min !== undefined ? r.today_min : r.temp || 0);
+                layer.weather.todayMax = Number(r.today_max !== undefined ? r.today_max : r.temp || 0);
+                layer.weather.precipToday = r.precip_today || "0 mm";
+                layer.weather.uvText = r.uv_text || "0 · Baixo";
+                layer.weather.sunLabel = r.sun_label || "Pôr do sol";
+                layer.weather.sunTime = r.sun_time || "--";
+                layer.weather.updatedAt = r.updated_at || "";
                 layer.weather.hourly = Array.isArray(r.hourly) ? r.hourly : [];
                 layer.weather.daily = Array.isArray(r.daily) ? r.daily : [];
                 layer.weather.ts = Number(r.ts || 0);
                 layer.weather.stale = !!r.stale;
-                layer.weatherLine = `${layer.weather.temp}°C · ${layer.weather.rainShort || layer.weather.desc}`;
-                layer.weatherStatus = `${layer.weather.cidade} · ${layer.weather.temp}°C · ${layer.weather.rainShort}${layer.weather.stale ? " (cache)" : ""}`;
+                const rainPart = (layer.weather.rainLikely && !layer.weather.rainingNow && layer.weather.rainShort)
+                    ? ` · ${layer.weather.rainShort}` : "";
+                layer.weatherLine = `${layer.weather.temp}°C · ${layer.weather.desc}${rainPart}`;
+                layer.weatherStatus = `${layer.weather.cidade} · ${layer.weatherLine}${layer.weather.stale ? " (cache)" : ""}`;
             } else {
                 layer.weatherStatus = (r && r.erro) || "Não foi possível obter o clima";
             }

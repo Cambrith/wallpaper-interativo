@@ -1,4 +1,4 @@
-// Cartão flutuante de previsão do tempo com alerta de chuva, por hora e próximos dias.
+// Cartão flutuante de previsão do tempo com alerta de chuva, métricas completas, por hora e próximos dias.
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
@@ -12,8 +12,8 @@ Rectangle {
     readonly property var t: host.theme
     readonly property var w: host.weather
 
-    width: 348
-    height: col.implicitHeight + 36
+    width: 364
+    height: col.implicitHeight + 30
 
     x: {
         const cx = anchorItem.x + (anchorItem.width - width) / 2;
@@ -47,10 +47,10 @@ Rectangle {
     ColumnLayout {
         id: col
         anchors.fill: parent
-        anchors.margins: 18
-        spacing: 12
+        anchors.margins: 15
+        spacing: 8
 
-        // cabeçalho: ícone, temperatura, botões e condição + cidade
+        // cabeçalho: ícone, temperatura + extremos de hoje, botões e condição + cidade
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
@@ -71,16 +71,28 @@ Rectangle {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 8
+                    spacing: 10
 
                     Text {
-                        Layout.fillWidth: true
                         text: pop.w.ready ? `${pop.w.temp}°C` : "—"
                         color: pop.t.ink
                         font.family: pop.t.font
                         font.pixelSize: 26
                         font.weight: Font.Medium
                         font.features: { "tnum": 1 }
+                    }
+
+                    Text {
+                        visible: pop.w.ready
+                        text: `Hoje ${pop.w.todayMin}° / ${pop.w.todayMax}°`
+                        color: pop.t.inkDim
+                        font.family: pop.t.font
+                        font.pixelSize: 12
+                        font.features: { "tnum": 1 }
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
                     }
 
                     Row {
@@ -160,7 +172,7 @@ Rectangle {
         // faixa de previsão de chuva
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: rainRow.implicitHeight + 18
+            Layout.preferredHeight: rainRow.implicitHeight + 14
             radius: 12
             color: pop.w.rainLikely
                 ? Qt.rgba(pop.t.accent.r, pop.t.accent.g, pop.t.accent.b, 0.14)
@@ -173,8 +185,8 @@ Rectangle {
             RowLayout {
                 id: rainRow
                 anchors.fill: parent
-                anchors.margins: 9
-                spacing: 9
+                anchors.margins: 8
+                spacing: 8
 
                 Kirigami.Icon {
                     Layout.preferredWidth: 16
@@ -195,22 +207,27 @@ Rectangle {
             }
         }
 
-        // 3 métricas rápidas
-        RowLayout {
+        // grade 2x3 de métricas úteis do dia
+        GridLayout {
             Layout.fillWidth: true
-            spacing: 8
+            columns: 3
+            rowSpacing: 6
+            columnSpacing: 6
             visible: pop.w.ready
 
             Repeater {
                 model: [
                     { label: "Sensação", value: `${pop.w.feelsLike}°C` },
                     { label: "Umidade", value: `${pop.w.humidity}%` },
-                    { label: "Vento", value: `${pop.w.windKmh} km/h` }
+                    { label: "Vento", value: `${pop.w.windKmh} km/h` },
+                    { label: "Índice UV", value: pop.w.uvText || "0 · Baixo" },
+                    { label: "Chuva hoje", value: pop.w.precipToday || "0 mm" },
+                    { label: pop.w.sunLabel || "Pôr do sol", value: pop.w.sunTime || "--" }
                 ]
                 delegate: Rectangle {
                     required property var modelData
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 50
+                    Layout.preferredHeight: 42
                     radius: 10
                     color: Qt.rgba(1, 1, 1, 0.04)
                     border.width: 1
@@ -218,7 +235,7 @@ Rectangle {
 
                     Column {
                         anchors.centerIn: parent
-                        spacing: 2
+                        spacing: 1
 
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
@@ -233,7 +250,7 @@ Rectangle {
                             text: modelData.value
                             color: pop.t.ink
                             font.family: pop.t.font
-                            font.pixelSize: 13
+                            font.pixelSize: 12
                             font.weight: Font.Medium
                             font.features: { "tnum": 1 }
                         }
@@ -245,7 +262,7 @@ Rectangle {
         // próximas horas (6 faixas)
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 6
+            spacing: 4
             visible: (pop.w.hourly || []).length > 0
 
             Text {
@@ -266,7 +283,7 @@ Rectangle {
                     delegate: Rectangle {
                         required property var modelData
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 74
+                        Layout.preferredHeight: 66
                         radius: 10
                         color: Qt.rgba(1, 1, 1, 0.035)
                         border.width: 1
@@ -274,7 +291,7 @@ Rectangle {
 
                         Column {
                             anchors.centerIn: parent
-                            spacing: 4
+                            spacing: 3
 
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
@@ -287,8 +304,8 @@ Rectangle {
 
                             Kirigami.Icon {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                width: 18
-                                height: 18
+                                width: 17
+                                height: 17
                                 source: modelData.icon || "weather-few-clouds-symbolic"
                                 isMask: true
                                 color: (modelData.prob || 0) >= 50 ? pop.t.accent : pop.t.ink
@@ -321,7 +338,7 @@ Rectangle {
         // próximos 3 dias
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 5
+            spacing: 4
             visible: (pop.w.daily || []).length > 0
 
             Text {
@@ -338,7 +355,7 @@ Rectangle {
                 delegate: RowLayout {
                     required property var modelData
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 24
+                    Layout.preferredHeight: 20
                     spacing: 8
 
                     Text {
@@ -390,17 +407,18 @@ Rectangle {
             }
         }
 
-        // rodapé: fonte e atalho para trocar cidade
+        // rodapé: fonte + hora da atualização e atalho para trocar cidade
         RowLayout {
             Layout.fillWidth: true
             Layout.topMargin: 2
 
             Text {
                 Layout.fillWidth: true
-                text: "Open-Meteo (ECMWF)"
+                text: "Open-Meteo (ECMWF)" + (pop.w.updatedAt ? ` · ${pop.w.updatedAt}` : "")
                 color: pop.t.inkFaint
                 font.family: pop.t.font
                 font.pixelSize: 11
+                font.features: { "tnum": 1 }
             }
 
             Text {

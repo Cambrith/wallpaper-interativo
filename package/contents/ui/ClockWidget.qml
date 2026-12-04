@@ -215,15 +215,26 @@ Movable {
                         text: {
                             if (clock.weatherCity === "")
                                 return "Configurar clima";
-                            if (clock.w.ready) {
-                                const seg = clock.w.rainShort || clock.w.desc;
-                                return `${clock.w.temp}°C · ${seg}`;
-                            }
+                            if (clock.w.ready)
+                                return `${clock.w.temp}°C · ${clock.w.desc}`;
                             if (clock.w.loading)
                                 return "Carregando clima…";
                             return clock.host.weatherStatus || "Clima indisponível";
                         }
                         color: clock.w.ready ? clock.host.theme.ink : clock.host.theme.inkDim
+                        font.family: clock.host.theme.font
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        font.features: { "tnum": 1 }
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: clock.weatherCity !== "" && clock.w.ready && clock.w.rainLikely
+                        text: !clock.w.rainingNow && clock.w.rainShort !== ""
+                            ? `· ${clock.w.rainShort}`
+                            : "· Agora"
+                        color: clock.host.theme.accent
                         font.family: clock.host.theme.font
                         font.pixelSize: 12
                         font.weight: Font.Medium
