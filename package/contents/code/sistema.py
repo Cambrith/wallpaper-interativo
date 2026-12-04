@@ -170,12 +170,14 @@ def _summarize_rain(cur, hourly, cur_time):
             short = "Chuva forte"
         else:
             short = "Chovendo"
-        cur_mm_part = f" ({_fmt_mm(cur_precip)}/h)" if cur_precip >= 0.1 else ""
-        detail = (
-            f"{short} agora{cur_mm_part} · até {max_prob}% nas próximas horas"
-            if max_prob > 0
-            else f"{short} agora{cur_mm_part}"
-        )
+        if cur_precip >= 0.1 and max_prob > 0:
+            detail = f"{_fmt_mm(cur_precip)}/h no momento · até {max_prob}% nas próximas horas"
+        elif cur_precip >= 0.1:
+            detail = f"{_fmt_mm(cur_precip)}/h no momento"
+        elif max_prob > 0:
+            detail = f"Precipitação ativa · chance de até {max_prob}% nas próximas horas"
+        else:
+            detail = "Precipitação ativa no momento"
         return True, True, short, detail, start
 
     if first_rain is not None:
@@ -188,9 +190,9 @@ def _summarize_rain(cur, hourly, cur_time):
         )
         mm_part = f" · ~{_fmt_mm(next12_mm)}" if next12_mm >= 0.1 else ""
         detail = (
-            f"Chance de chuva de {max_prob}% nas próximas 12h (pico às {max_hh}h{mm_part})"
+            f"Chance de {max_prob}% nas próximas 12h · pico às {max_hh}h{mm_part}"
             if max_hh
-            else f"Chance de chuva de {max_prob}% nas próximas 12h{mm_part}"
+            else f"Chance de {max_prob}% nas próximas 12h{mm_part}"
         )
         return False, True, short, detail, start
 

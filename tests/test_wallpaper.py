@@ -252,6 +252,18 @@ class TestSistema(unittest.TestCase):
             self.assertTrue(r2.get("cache"))
             self.assertEqual(len(calls), 2)
 
+            # estado chovendo agora retorna resumo objetivo sem duplicação
+            rain_now, rain_likely, short, detail, _ = sistema._summarize_rain(
+                {"weather_code": 63, "precipitation": 2.4},
+                {"time": ["2026-12-04T20:00"], "precipitation_probability": [85], "precipitation": [2.4], "weather_code": [63]},
+                "2026-12-04T20:00",
+            )
+            self.assertTrue(rain_now)
+            self.assertTrue(rain_likely)
+            self.assertEqual(short, "Chovendo")
+            self.assertIn("2,4 mm/h", detail)
+            self.assertIn("85%", detail)
+
 
 class TestMprisIntegration(unittest.TestCase):
     def test_mpris_bridge_dbus_and_shutdown(self):

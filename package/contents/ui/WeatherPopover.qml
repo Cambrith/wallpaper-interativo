@@ -12,8 +12,8 @@ Rectangle {
     readonly property var t: host.theme
     readonly property var w: host.weather
 
-    width: 364
-    height: col.implicitHeight + 30
+    width: 380
+    height: col.implicitHeight + 28
 
     x: {
         const cx = anchorItem.x + (anchorItem.width - width) / 2;
@@ -47,10 +47,10 @@ Rectangle {
     ColumnLayout {
         id: col
         anchors.fill: parent
-        anchors.margins: 15
+        anchors.margins: 14
         spacing: 8
 
-        // cabeçalho: ícone, temperatura + extremos de hoje, botões e condição + cidade
+        // cabeçalho: único ícone do estado atual, temperatura + mín/máx com setas, ações e condição + cidade
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
@@ -82,13 +82,26 @@ Rectangle {
                         font.features: { "tnum": 1 }
                     }
 
-                    Text {
+                    Row {
                         visible: pop.w.ready
-                        text: `Hoje ${pop.w.todayMin}° / ${pop.w.todayMax}°`
-                        color: pop.t.inkDim
-                        font.family: pop.t.font
-                        font.pixelSize: 12
-                        font.features: { "tnum": 1 }
+                        spacing: 8
+
+                        Text {
+                            text: `↓ ${pop.w.todayMin}°`
+                            color: pop.t.inkDim
+                            font.family: pop.t.font
+                            font.pixelSize: 12
+                            font.features: { "tnum": 1 }
+                        }
+
+                        Text {
+                            text: `↑ ${pop.w.todayMax}°`
+                            color: pop.t.ink
+                            font.family: pop.t.font
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            font.features: { "tnum": 1 }
+                        }
                     }
 
                     Item {
@@ -169,40 +182,68 @@ Rectangle {
             }
         }
 
-        // faixa de previsão de chuva
+        // faixa de previsão de chuva sem repetir ícone
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: rainRow.implicitHeight + 14
+            Layout.preferredHeight: Math.max(40, rainCol.implicitHeight + 14)
             radius: 12
             color: pop.w.rainLikely
-                ? Qt.rgba(pop.t.accent.r, pop.t.accent.g, pop.t.accent.b, 0.14)
+                ? Qt.rgba(pop.t.accent.r, pop.t.accent.g, pop.t.accent.b, 0.11)
                 : Qt.rgba(1, 1, 1, 0.04)
             border.width: 1
             border.color: pop.w.rainLikely
-                ? Qt.rgba(pop.t.accent.r, pop.t.accent.g, pop.t.accent.b, 0.34)
+                ? Qt.rgba(pop.t.accent.r, pop.t.accent.g, pop.t.accent.b, 0.28)
                 : Qt.rgba(1, 1, 1, 0.07)
 
             RowLayout {
-                id: rainRow
                 anchors.fill: parent
                 anchors.margins: 8
-                spacing: 8
+                spacing: 10
 
-                Kirigami.Icon {
-                    Layout.preferredWidth: 16
-                    Layout.preferredHeight: 16
-                    source: pop.w.rainLikely ? "weather-showers-symbolic" : "weather-clear-symbolic"
-                    isMask: true
-                    color: pop.w.rainLikely ? pop.t.accent : pop.t.inkDim
+                Rectangle {
+                    Layout.preferredWidth: 3
+                    Layout.fillHeight: true
+                    radius: 2
+                    color: pop.w.rainLikely ? pop.t.accent : pop.t.inkFaint
                 }
 
-                Text {
+                ColumnLayout {
+                    id: rainCol
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: pop.w.rainDetail || pop.w.rainShort || (pop.host.weatherStatus || "Sem previsão disponível")
-                    color: pop.t.ink
-                    font.family: pop.t.font
-                    font.pixelSize: 12
+                    spacing: 2
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Rectangle {
+                            Layout.preferredWidth: 6
+                            Layout.preferredHeight: 6
+                            radius: 3
+                            color: pop.w.rainLikely ? pop.t.accent : pop.t.inkFaint
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: pop.w.rainingNow
+                                ? (pop.w.rainShort === "Tempestade" ? "TEMPESTADE AGORA" : "CHOVENDO AGORA")
+                                : (pop.w.rainLikely ? "ALERTA DE CHUVA" : "TEMPO FIRME")
+                            color: pop.w.rainLikely ? pop.t.accent : pop.t.inkDim
+                            font.family: pop.t.font
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 0.8
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: pop.w.rainDetail || pop.w.rainShort || (pop.host.weatherStatus || "Sem previsão disponível")
+                        color: pop.t.ink
+                        font.family: pop.t.font
+                        font.pixelSize: 12
+                    }
                 }
             }
         }
@@ -227,7 +268,7 @@ Rectangle {
                 delegate: Rectangle {
                     required property var modelData
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 42
+                    Layout.preferredHeight: 40
                     radius: 10
                     color: Qt.rgba(1, 1, 1, 0.04)
                     border.width: 1
@@ -259,10 +300,10 @@ Rectangle {
             }
         }
 
-        // próximas horas (6 faixas)
+        // próximas horas (5 faixas bem espaçadas)
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 4
+            spacing: 5
             visible: (pop.w.hourly || []).length > 0
 
             Text {
@@ -276,14 +317,14 @@ Rectangle {
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 5
+                spacing: 8
 
                 Repeater {
-                    model: pop.w.hourly || []
+                    model: (pop.w.hourly || []).slice(0, 5)
                     delegate: Rectangle {
                         required property var modelData
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 66
+                        Layout.preferredHeight: 74
                         radius: 10
                         color: Qt.rgba(1, 1, 1, 0.035)
                         border.width: 1
@@ -291,21 +332,21 @@ Rectangle {
 
                         Column {
                             anchors.centerIn: parent
-                            spacing: 3
+                            spacing: 4
 
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: modelData.hora || ""
                                 color: pop.t.inkDim
                                 font.family: pop.t.font
-                                font.pixelSize: 10
+                                font.pixelSize: 11
                                 font.features: { "tnum": 1 }
                             }
 
                             Kirigami.Icon {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                width: 17
-                                height: 17
+                                width: 18
+                                height: 18
                                 source: modelData.icon || "weather-few-clouds-symbolic"
                                 isMask: true
                                 color: (modelData.prob || 0) >= 50 ? pop.t.accent : pop.t.ink
@@ -335,10 +376,10 @@ Rectangle {
             }
         }
 
-        // próximos 3 dias
+        // próximos 3 dias em linhas organizadas e com setas ↓ / ↑
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 4
+            spacing: 5
             visible: (pop.w.daily || []).length > 0
 
             Text {
@@ -352,56 +393,77 @@ Rectangle {
 
             Repeater {
                 model: pop.w.daily || []
-                delegate: RowLayout {
+                delegate: Rectangle {
                     required property var modelData
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 20
-                    spacing: 8
+                    Layout.preferredHeight: 28
+                    radius: 9
+                    color: Qt.rgba(1, 1, 1, 0.035)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.05)
 
-                    Text {
-                        Layout.preferredWidth: 34
-                        text: modelData.dia || ""
-                        color: pop.t.ink
-                        font.family: pop.t.font
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
-                    }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 8
 
-                    Kirigami.Icon {
-                        Layout.preferredWidth: 16
-                        Layout.preferredHeight: 16
-                        source: modelData.icon || "weather-few-clouds-symbolic"
-                        isMask: true
-                        color: (modelData.prob || 0) >= 50 ? pop.t.accent : pop.t.inkDim
-                    }
+                        Text {
+                            Layout.preferredWidth: 34
+                            text: modelData.dia || ""
+                            color: pop.t.ink
+                            font.family: pop.t.font
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
 
-                    Text {
-                        Layout.fillWidth: true
-                        text: modelData.desc || ""
-                        color: pop.t.inkDim
-                        font.family: pop.t.font
-                        font.pixelSize: 12
-                        elide: Text.ElideRight
-                    }
+                        Kirigami.Icon {
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                            source: modelData.icon || "weather-few-clouds-symbolic"
+                            isMask: true
+                            color: (modelData.prob || 0) >= 50 ? pop.t.accent : pop.t.inkDim
+                        }
 
-                    Text {
-                        Layout.preferredWidth: 32
-                        horizontalAlignment: Text.AlignRight
-                        text: (modelData.prob || 0) > 0 ? `${modelData.prob}%` : ""
-                        color: (modelData.prob || 0) >= 50 ? pop.t.accent : pop.t.inkFaint
-                        font.family: pop.t.font
-                        font.pixelSize: 11
-                        font.features: { "tnum": 1 }
-                    }
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.desc || ""
+                            color: pop.t.inkDim
+                            font.family: pop.t.font
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                        }
 
-                    Text {
-                        Layout.preferredWidth: 58
-                        horizontalAlignment: Text.AlignRight
-                        text: `${modelData.min}° / ${modelData.max}°`
-                        color: pop.t.ink
-                        font.family: pop.t.font
-                        font.pixelSize: 12
-                        font.features: { "tnum": 1 }
+                        Text {
+                            Layout.preferredWidth: 32
+                            horizontalAlignment: Text.AlignRight
+                            text: (modelData.prob || 0) > 0 ? `${modelData.prob}%` : ""
+                            color: (modelData.prob || 0) >= 50 ? pop.t.accent : pop.t.inkFaint
+                            font.family: pop.t.font
+                            font.pixelSize: 11
+                            font.features: { "tnum": 1 }
+                        }
+
+                        Text {
+                            Layout.preferredWidth: 36
+                            horizontalAlignment: Text.AlignRight
+                            text: `↓${modelData.min}°`
+                            color: pop.t.inkDim
+                            font.family: pop.t.font
+                            font.pixelSize: 12
+                            font.features: { "tnum": 1 }
+                        }
+
+                        Text {
+                            Layout.preferredWidth: 36
+                            horizontalAlignment: Text.AlignRight
+                            text: `↑${modelData.max}°`
+                            color: pop.t.ink
+                            font.family: pop.t.font
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            font.features: { "tnum": 1 }
+                        }
                     }
                 }
             }

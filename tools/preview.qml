@@ -63,38 +63,38 @@ Window {
             weather.ready = true;
             weather.loading = false;
             weather.cidade = "Campinas, São Paulo";
-            weather.temp = 23;
-            weather.feelsLike = 24;
-            weather.humidity = 76;
-            weather.windKmh = 14;
-            weather.desc = "Parcialmente nublado";
-            weather.icon = "weather-clouds-symbolic";
-            weather.rainingNow = false;
+            weather.temp = 17;
+            weather.feelsLike = 16;
+            weather.humidity = 88;
+            weather.windKmh = 18;
+            weather.desc = "Chuva";
+            weather.icon = "weather-showers-symbolic";
+            weather.rainingNow = true;
             weather.rainLikely = true;
-            weather.rainShort = "Chuva às 17h (70%)";
-            weather.rainDetail = "Chance de chuva de 75% nas próximas 12h (pico às 18h · ~4,2 mm)";
-            weather.todayMin = 17;
-            weather.todayMax = 26;
-            weather.precipToday = "4,2 mm";
-            weather.uvText = "6 · Alto";
-            weather.sunLabel = "Pôr do sol";
-            weather.sunTime = "18:42";
-            weather.updatedAt = "20:25";
+            weather.rainShort = "Chovendo";
+            weather.rainDetail = "2,4 mm/h no momento · até 85% nas próximas horas";
+            weather.todayMin = 14;
+            weather.todayMax = 19;
+            weather.precipToday = "12 mm";
+            weather.uvText = "0 · Baixo";
+            weather.sunLabel = "Nascer do sol";
+            weather.sunTime = "05:21";
+            weather.updatedAt = "20:40";
             weather.hourly = [
-                { hora: "16h", temp: 24, prob: 35, icon: "weather-clouds-symbolic" },
-                { hora: "18h", temp: 22, prob: 75, icon: "weather-showers-symbolic" },
-                { hora: "20h", temp: 20, prob: 60, icon: "weather-showers-scattered-symbolic" },
-                { hora: "22h", temp: 19, prob: 25, icon: "weather-clouds-night-symbolic" },
-                { hora: "00h", temp: 18, prob: 15, icon: "weather-few-clouds-night-symbolic" },
-                { hora: "02h", temp: 17, prob: 10, icon: "weather-clear-night-symbolic" }
+                { hora: "21h", temp: 17, prob: 85, icon: "weather-showers-symbolic" },
+                { hora: "23h", temp: 16, prob: 75, icon: "weather-showers-scattered-symbolic" },
+                { hora: "01h", temp: 15, prob: 45, icon: "weather-clouds-night-symbolic" },
+                { hora: "03h", temp: 14, prob: 20, icon: "weather-few-clouds-night-symbolic" },
+                { hora: "05h", temp: 14, prob: 10, icon: "weather-clear-night-symbolic" },
+                { hora: "07h", temp: 16, prob: 10, icon: "weather-few-clouds-symbolic" }
             ];
             weather.daily = [
-                { dia: "Sáb", min: 17, max: 24, prob: 75, icon: "weather-showers-symbolic", desc: "Chuva" },
-                { dia: "Dom", min: 16, max: 27, prob: 15, icon: "weather-few-clouds-symbolic", desc: "Poucas nuvens" },
-                { dia: "Seg", min: 17, max: 28, prob: 10, icon: "weather-clear-symbolic", desc: "Céu limpo" }
+                { dia: "Sáb", min: 14, max: 21, prob: 75, icon: "weather-showers-symbolic", desc: "Chuva" },
+                { dia: "Dom", min: 15, max: 25, prob: 15, icon: "weather-few-clouds-symbolic", desc: "Poucas nuvens" },
+                { dia: "Seg", min: 16, max: 27, prob: 10, icon: "weather-clear-symbolic", desc: "Céu limpo" }
             ];
-            weatherLine = "23°C · Chuva às 17h (70%)";
-            weatherStatus = "Campinas, São Paulo · 23°C · Chuva às 17h (70%)";
+            weatherLine = "17°C · Chuva";
+            weatherStatus = "Campinas, São Paulo · 17°C · Chuva";
             libraryBytes = 50541363;
             heavyTrackCount = 2;
             originalsBytes = 50541363;
