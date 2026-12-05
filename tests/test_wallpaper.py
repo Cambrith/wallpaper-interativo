@@ -27,6 +27,7 @@ def load_mod(name):
 
 organizar = load_mod("organizar")
 sistema = load_mod("sistema")
+agentes = load_mod("agentes")
 mpris = load_mod("mpris")
 
 
@@ -174,8 +175,8 @@ class TestSistema(unittest.TestCase):
         self.assertEqual(sistema.wmo_icon(95, 1), "weather-storm-symbolic")
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp) / "clima.json"
-            # cache legado v2 deve ser ignorado para atualizar ao formato v3
-            cache.write_text(json.dumps({"campinas": {"v": 2, "temp": 19, "desc": "Nublado", "ts": time.time()}}))
+            # cache legado v3 deve ser ignorado para atualizar ao formato v4
+            cache.write_text(json.dumps({"campinas": {"v": 3, "temp": 19, "desc": "Nublado", "ts": time.time()}}))
             calls = []
 
             def fake_fetch(url):
@@ -247,10 +248,23 @@ class TestSistema(unittest.TestCase):
             self.assertEqual(r1["daily"][0]["dia"], "Sáb")
             self.assertEqual(len(calls), 2)
 
-            # segunda chamada usa cache v3
+            # segunda chamada usa cache v4
             r2 = sistema.cmd_clima("campinas", cache_path=cache, fetch_fn=fake_fetch)
             self.assertTrue(r2.get("cache"))
             self.assertEqual(len(calls), 2)
+
+            # estado chovendo agora retorna resumo objetivo sem repetição
+            rain_now, rain_likely, short, detail, _ = sistema._summarize_rain(
+                {"weather_code": 63, "precipitation": 2.4},
+                {"time": ["2026-12-04T20:00"], "precipitation_probability": [85], "precipitation": [2.4], "weather_code": [63]},
+                "2026-12-04T20:00",
+            )
+            self.assertTrue(rain_now)
+            self.assertTrue(rain_likely)
+            self.assertEqual(short, "Chovendo")
+            self.assertIn("2,4 mm/h", detail)
+            self.assertIn("85%", detail)
+            self.assertNotIn("Chovendo agora", detail)
 
             # estado chovendo agora retorna resumo objetivo sem duplicação
             rain_now, rain_likely, short, detail, _ = sistema._summarize_rain(
@@ -379,6 +393,81 @@ class TestMprisIntegration(unittest.TestCase):
                 if proc.poll() is None:
                     proc.terminate()
                     proc.wait(timeout=2)
+
+
+class TestAgentes(unittest.TestCase):
+    def test_collect_agents_triad_dedup_and_ignore_idle_daemons(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            claude_dir = root / ".claude"
+            proj_dir = claude_dir / "projects" / "-home-cambrith-Projetos-computer-use-linux"
+            proj_dir.mkdir(parents=True)
+            sid = "3521c840-3f4b-477c-8297-ead07e55518d"
+            (proj_dir / f"{sid}.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "cwd": "/home/cambrith/Projetos/computer-use-linux",
+                        "message": {
+                            "role": "assistant",
+                            "stop_reason": "tool_use",
+                            "content": [
+                                {"type": "tool_use", "id": "t2", "name": "Agent", "input": {"description": "pesquisa"}},
+                                {"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "/tmp/server.py"}},
+                            ],
+                        },
+                    }
+                )
+                + "\n"
+            )
+
+            agy_dir = root / ".gemini" / "antigravity"
+            tr_dir = agy_dir / "brain" / "conv-1" / ".system_generated" / "logs"
+            tr_dir.mkdir(parents=True)
+            (tr_dir / "transcript.jsonl").write_text(
+                json.dumps({"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "ask_question"}]}) + "\n"
+            )
+
+            now = time.time()
+            cpu_cache = root / "agentes_cpu.json"
+            cpu_cache.write_text(json.dumps({"ts": now - 2.0, "ticks": {"103": 100, "104": 100, "105": 1000}}))
+
+            procs = [
+                # daemons dormentes devem ser ignorados
+                {"pid": 104, "ppid": 1, "comm": "jarvis", "argv": ["jarvis", "serve"], "cmdline": "jarvis serve --port 8000", "cwd": "/", "ticks": 100, "uptime_min": 90},
+                {"pid": 106, "ppid": 1, "comm": "fcc-server", "argv": ["fcc-server"], "cmdline": "fcc-server", "cwd": "/", "ticks": 100, "uptime_min": 90},
+                {"pid": 107, "ppid": 1, "comm": "node-MainThread", "argv": ["node", "dsh/bin.js", "web", "--no-open"], "cmdline": "node dsh/bin.js web --no-open", "cwd": "/", "ticks": 100, "uptime_min": 90},
+                # helper gráfico ignorado
+                {"pid": 201, "ppid": 102, "comm": "antigravity", "argv": ["antigravity", "--type=renderer"], "cmdline": "antigravity --type=renderer", "cwd": "/", "ticks": 50, "uptime_min": 5},
+                # Claude Desktop + claude CLI devem consolidar em 1 entrada
+                {"pid": 100, "ppid": 1, "comm": "claude-desktop", "argv": ["/usr/lib/claude-desktop/claude-desktop"], "cmdline": "/usr/lib/claude-desktop/claude-desktop", "cwd": "/", "ticks": 100, "uptime_min": 12},
+                {"pid": 101, "ppid": 100, "comm": "claude", "argv": ["claude", f"--resume={sid}"], "cmdline": f"claude --resume={sid} --add-dir=/home/cambrith/Projetos/computer-use-linux", "cwd": "/home/cambrith/Projetos/computer-use-linux", "ticks": 200, "uptime_min": 8},
+                # Antigravity aguardando pergunta
+                {"pid": 102, "ppid": 1, "comm": "antigravity", "argv": ["/home/cambrith/.local/opt/Antigravity-x64/antigravity"], "cmdline": "/home/cambrith/.local/opt/Antigravity-x64/antigravity", "cwd": "/home/cambrith/Projetos/wallpaper-interativo", "ticks": 300, "uptime_min": 20},
+                # Nod ativo por CPU
+                {"pid": 103, "ppid": 1, "comm": "nod", "argv": ["nod"], "cmdline": "/usr/bin/flatpak run io.n8n.Nod", "cwd": "/", "ticks": 130, "uptime_min": 15},
+                # Minerva Dev ativo via fcc-claude
+                {"pid": 105, "ppid": 1, "comm": "python", "argv": ["fcc-claude"], "cmdline": "fcc-claude", "cwd": "/home/cambrith/Projetos/Auren", "ticks": 1020, "uptime_min": 4},
+            ]
+
+            res = agentes.collect_agents(
+                procs=procs,
+                clk_tck=100,
+                claude_dir=claude_dir,
+                agy_dir=agy_dir,
+                codex_dir=root / ".codex",
+                nod_dir=root / ".nod",
+                cpu_cache_path=cpu_cache,
+                now=now,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual([a["id"] for a in res["agents"]], ["claude", "antigravity", "nod", "minerva_dev"])
+            self.assertEqual(res["agents"][0]["state"], "edit")
+            self.assertEqual(res["agents"][0]["subagents"], 1)
+            self.assertEqual(res["agents"][1]["state"], "wait")
+            self.assertEqual(res["waiting"], 1)
+            self.assertEqual(res["agents"][2]["state"], "run")
+            self.assertEqual(res["agents"][3]["state"], "run")
 
 
 if __name__ == "__main__":

@@ -225,6 +225,7 @@ Item {
     property var toolCallbacks: ({})
     readonly property string toolScript: decodeURIComponent(Qt.resolvedUrl("../code/organizar.py").toString().replace("file://", ""))
     readonly property string sistemaScript: decodeURIComponent(Qt.resolvedUrl("../code/sistema.py").toString().replace("file://", ""))
+    readonly property string agentesScript: decodeURIComponent(Qt.resolvedUrl("../code/agentes.py").toString().replace("file://", ""))
     readonly property string mprisScript: decodeURIComponent(Qt.resolvedUrl("../code/mpris.py").toString().replace("file://", ""))
 
     function runScript(scriptPath, args, callback) {
@@ -487,6 +488,25 @@ Item {
 
     function openSystemMonitor() {
         runScript(sistemaScript, ["abrir-monitor"], null);
+    }
+
+    // ---------- estúdio de agentes de IA ----------
+    property var agentsList: []
+    property int agentsWaiting: 0
+    function fetchAgents() {
+        runScript(agentesScript, [], r => {
+            if (!r || !r.ok) return;
+            layer.agentsList = Array.isArray(r.agents) ? r.agents : [];
+            layer.agentsWaiting = Number(r.waiting || 0);
+        });
+    }
+    Timer {
+        id: agentsTimer
+        interval: 3000
+        repeat: true
+        triggeredOnStart: true
+        running: !!layer.cfg.ShowAgents && !!layer.wallpaper.desktopVisible && !layer.wallpaper.isPreview
+        onTriggered: layer.fetchAgents()
     }
 
     // ---------- favoritos, sincronia de letras, agrupamento e otimização ----------
@@ -1083,6 +1103,11 @@ Item {
         host: layer
     }
 
+    AgentsWidget {
+        id: agentsWidget
+        host: layer
+    }
+
     MouseArea {
         anchors.fill: parent
         z: 49
@@ -1095,6 +1120,7 @@ Item {
         id: weatherPopover
         host: layer
         anchorItem: clock
+        avoidItem: statsWidget
         z: 50
     }
 

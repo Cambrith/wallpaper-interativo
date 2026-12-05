@@ -98,6 +98,12 @@
     <entry name="StatsInterval" type="Int"><default>3</default></entry>
     <entry name="StatsHideIp" type="Bool"><default>true</default></entry>
 
+    <!-- Estúdio de agentes de IA -->
+    <entry name="ShowAgents" type="Bool"><default>true</default></entry>
+    <entry name="AgentsHideWhenIdle" type="Bool"><default>false</default></entry>
+    <entry name="AgentsX" type="Double"><default>0.764</default></entry>
+    <entry name="AgentsY" type="Double"><default>0.64</default></entry>
+
     <!-- Aparência dos controles -->
     <entry name="AccentColor" type="String"><default>#7fc4ff</default></entry>
   </group>

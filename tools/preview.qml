@@ -50,6 +50,7 @@ Window {
             "MprisEnabled": true, "ShowPomodoro": true, "PomodoroFocusMin": 25, "PomodoroShortMin": 5, "PomodoroLongMin": 15,
             "EqEnabled": true, "EqPreset": "graves", "EqBands": "5,3,0,1,2",
             "ShowStats": true, "StatsStyle": "completo", "StatsX": 0.049, "StatsY": 0.69, "StatsInterval": 3, "StatsHideIp": true,
+            "ShowAgents": true, "AgentsHideWhenIdle": false, "AgentsX": 0.764, "AgentsY": 0.64,
             "AccentColor": "#7fc4ff"
         })
         function setConfig(k, v) { configuration[k] = v; }
@@ -60,6 +61,13 @@ Window {
         wallpaper: fakeWallpaper
         function fakePlaying() {
             systemLine = "CPU 18% · RAM 54%";
+            agentsWaiting = 1;
+            agentsList = [
+                { id: "claude", key: "claude:computer-use-linux", name: "Claude", mascot: "claude", state: "edit", state_label: "Editando código", project: "computer-use-linux", task: "Editando server.py", subagents: 1, uptime_min: 14 },
+                { id: "antigravity", key: "antigravity", name: "Antigravity", mascot: "antigravity", state: "wait", state_label: "Aguardando você", project: "wallpaper-interativo", task: "Aguardando escolha", subagents: 0, uptime_min: 20 },
+                { id: "nod", key: "nod", name: "Nod", mascot: "nod", state: "run", state_label: "Executando comando", project: "Fluxos", task: "Executando fluxo", subagents: 0, uptime_min: 9 },
+                { id: "minerva_dev", key: "minerva_dev:auren", name: "Minerva Dev", mascot: "minerva_dev", state: "idle", state_label: "Ocioso", project: "Auren IA", task: "Pronto (fcc-claude)", subagents: 0, uptime_min: 5 }
+            ];
             weather.ready = true;
             weather.loading = false;
             weather.cidade = "Campinas, São Paulo";
@@ -72,7 +80,7 @@ Window {
             weather.rainingNow = true;
             weather.rainLikely = true;
             weather.rainShort = "Chovendo";
-            weather.rainDetail = "2,4 mm/h no momento · até 85% nas próximas horas";
+            weather.rainDetail = "2,4 mm/h · até 85% nas próximas horas";
             weather.todayMin = 14;
             weather.todayMax = 19;
             weather.precipToday = "12 mm";

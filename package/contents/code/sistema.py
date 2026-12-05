@@ -171,11 +171,11 @@ def _summarize_rain(cur, hourly, cur_time):
         else:
             short = "Chovendo"
         if cur_precip >= 0.1 and max_prob > 0:
-            detail = f"{_fmt_mm(cur_precip)}/h no momento · até {max_prob}% nas próximas horas"
+            detail = f"{_fmt_mm(cur_precip)}/h · até {max_prob}% nas próximas horas"
         elif cur_precip >= 0.1:
             detail = f"{_fmt_mm(cur_precip)}/h no momento"
         elif max_prob > 0:
-            detail = f"Precipitação ativa · chance de até {max_prob}% nas próximas horas"
+            detail = f"Precipitação ativa · até {max_prob}% nas próximas horas"
         else:
             detail = "Precipitação ativa no momento"
         return True, True, short, detail, start
@@ -622,7 +622,7 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
     except (OSError, ValueError):
         cache = {}
     cached = cache.get(key)
-    if not force and cached and cached.get("v") == 3 and (now - cached.get("ts", 0)) < WEATHER_TTL:
+    if not force and cached and cached.get("v") == 4 and (now - cached.get("ts", 0)) < WEATHER_TTL:
         return {"ok": True, **cached, "cache": True}
     try:
         def _geo_search(q):
@@ -743,7 +743,7 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
         resolved = f"{name}, {admin1}" if admin1 and admin1.casefold() != name.casefold() else name
 
         entry = {
-            "v": 3,
+            "v": 4,
             "temp": temp,
             "feels_like": feels_like,
             "humidity": humidity,
@@ -773,7 +773,7 @@ def cmd_clima(cidade, force=False, cache_path=WEATHER_CACHE, fetch_fn=_http_json
         _write_atomic(cache_path, cache)
         return {"ok": True, **entry}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        if cached and cached.get("v") == 3:
+        if cached and cached.get("v") == 4:
             return {"ok": True, **cached, "stale": True}
         return {"ok": False, "erro": "Sem conexão para atualizar o clima"}
 

@@ -1266,6 +1266,16 @@ Rectangle {
                             }
                         }
                         Group {
+                            title: "Estúdio de agentes de IA"
+                            ToggleRow { label: "Mostrar estúdio de agentes de IA"; desc: "Mascotes em pixel art dos agentes trabalhando em tempo real"; key: "ShowAgents" }
+                            ToggleRow { label: "Ocultar quando nenhum estiver ativo"; desc: "Esconde o cartão automaticamente quando tudo estiver fechado"; key: "AgentsHideWhenIdle"; enabledIf: !!panel.cfg.ShowAgents }
+                            Row2 {
+                                label: "Posição dos agentes"
+                                enabledIf: !!panel.cfg.ShowAgents
+                                Pill { text: "Restaurar"; onClicked: { panel.set("AgentsX", 0.764); panel.set("AgentsY", 0.64); } }
+                            }
+                        }
+                        Group {
                             title: "Posição na tela"
                             Row2 {
                                 label: "Mudar de lugar"
@@ -1297,6 +1307,7 @@ Rectangle {
                                         panel.set("ClockPos", "livre"); panel.set("ClockX", 0.56); panel.set("ClockY", 0.10);
                                         panel.set("PlayerX", 0.03); panel.set("PlayerY", 0.70);
                                         panel.set("StatsX", 0.049); panel.set("StatsY", 0.69);
+                                        panel.set("AgentsX", 0.764); panel.set("AgentsY", 0.64);
                                     }
                                 }
                             }
