@@ -1,11 +1,13 @@
 # Handoff: Papel de parede interativo (KDE Plasma 6)
 
-Relatório para outro agente de IA continuar o trabalho e propor ideias. Escrito em 04/12/2026.
+> **Nota (atualizado):** para a visão completa e atualizada de toda a arquitetura (incluindo Clima/Chuva, Cartão de Desempenho, Estúdio Pixel-Art dos Agentes de IA e fluxo de testes), leia primeiro o [`README.md`](../README.md). Este arquivo preserva o histórico detalhado da fase inicial do player e correção de vídeo.
+
+Relatório técnico inicial escrito em 04/12/2026.
 Dono do projeto: `cambrith` (fala português do Brasil; quer o resultado **limpo, profissional e bonito**, e valida tudo olhando a tela).
 
-- **Repositório (privado):** https://github.com/Cambrith/wallpaper-interativo, branch `main`, último commit `9ed975b`.
+- **Repositório (público):** https://github.com/Cambrith/wallpaper-interativo, branch `main`.
 - **Pasta local:** `/home/cambrith/Projetos/wallpaper-interativo`.
-- **Estado:** funcionando e instalado no computador do dono. Ele aprovou o resultado geral e vem pedindo refinamentos de visual.
+- **Estado:** funcionando e instalado no computador do dono.
 
 ---
 
