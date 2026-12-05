@@ -1,82 +1,111 @@
 # Handoff: Papel de parede interativo (KDE Plasma 6)
 
-> **Nota (atualizado):** para a visão completa e atualizada de toda a arquitetura (incluindo Clima/Chuva, Cartão de Desempenho, Estúdio Pixel-Art dos Agentes de IA e fluxo de testes), leia primeiro o [`README.md`](../README.md). Este arquivo preserva o histórico detalhado da fase inicial do player e correção de vídeo.
+Relatório técnico completo para qualquer agente de IA entender rapidamente a arquitetura, decisões não óbvias, regras do dono e fluxo de verificação deste projeto. Atualizado em **04/12/2026**.
+Dono do projeto: `cambrith` (pt-BR; prioriza visual **limpo, profissional e bem organizado**, e valida tudo olhando a tela).
 
-Relatório técnico inicial escrito em 04/12/2026.
-Dono do projeto: `cambrith` (fala português do Brasil; quer o resultado **limpo, profissional e bonito**, e valida tudo olhando a tela).
-
-- **Repositório (público):** https://github.com/Cambrith/wallpaper-interativo, branch `main`.
-- **Pasta local:** `/home/cambrith/Projetos/wallpaper-interativo`.
-- **Estado:** funcionando e instalado no computador do dono.
+- **Repositório (público, MIT):** https://github.com/Cambrith/wallpaper-interativo (`main`)
+- **Pasta local:** `/home/cambrith/Projetos/wallpaper-interativo`
+- **Estado:** funcionando e instalado no desktop do dono, com suíte de testes (`tests/test_wallpaper.py`) e prévia visual offscreen (`tools/preview.qml`).
 
 ---
 
 ## 1. O que é
 
-Um plugin de **papel de parede do Plasma 6** (`cambrith.wallpaper.interativo`, tipo `Plasma/Wallpaper`) que:
-
-1. toca um **vídeo em loop** de fundo (um personagem de anime num quarto escuro, gerado por IA, 1080p, 24 fps);
-2. desenha por cima uma **camada de widgets**: relógio, **player de música**, cantinho de controles e painel de ajustes;
-3. tudo é configurável pela própria tela, sem abrir janelas de configuração do Plasma.
+Plugin de **papel de parede do Plasma 6** (`cambrith.wallpaper.interativo`, `Plasma/Wallpaper`) que:
+1. Toca um **vídeo em loop** acelerado por hardware (VAAPI) com pausa inteligente e efeitos em GPU;
+2. Injeta por cima dos ícones da área de trabalho uma **camada interativa de widgets**:
+   - **Relógio + Pílula/Popover de Clima e Chuva** (`ClockWidget.qml`, `WeatherPopover.qml`);
+   - **Player de Música completo + Pomodoro + Fila + MPRIS2** (`PlayerWidget.qml`, `audio/`, `organizar.py`, `mpris.py`);
+   - **Cartão Desempenho** (`StatsWidget.qml`, `sistema.py`);
+   - **Estúdio Pixel-Art dos Agentes de IA** (`AgentsWidget.qml`, `agentes.py`, `tools/gen_sprites.py`);
+   - **Canto de Controles e Painel de Ajustes (7 seções)** (`CornerControls.qml`, `SettingsPanel.qml`).
 
 Substituiu o papel de parede anterior (`luisbocanegra.smart.video.wallpaper.reborn`, "Smart Video"). Voltar ao antigo: `./voltar.sh`.
 
-## 2. Ambiente (importante)
+## 2. Ambiente e Restrições (importante)
 
 | Item | Valor |
 |---|---|
-| SO | Gentoo, kernel 7.3 (cachyos-dist), KDE **Plasma 6.8.4 em Wayland**, Qt **6.11.3** |
-| GPU | Intel UHD 620 (VAAPI iHD). Monitor HDMI 1920x1080 é a tela 0; o eDP do notebook está desligado |
-| Painéis | topo 38 px, dock embaixo 60 px (por isso os widgets respeitam `safeTop 54`, `safeBottom 84`, `safeSide 40`) |
-| Idioma | Textos de interface todos em pt-BR |
-| Plasma | Contêiner 1 = tela 0 (usa nosso plugin). Existe também um contêiner `56` na tela 1 com `org.kde.image` |
+| SO / Desktop | Gentoo Linux, KDE **Plasma 6.8.4 em Wayland**, Qt **6.11.3** |
+| GPU / Tela | Intel UHD 620 (VAAPI iHD). Tela principal `1920×1080` (contêiner 1 / tela 0) |
+| Áreas seguras | Topo `38 px`, dock inferior `60 px` → `safeTop: 54`, `safeBottom: 84`, `safeSide: 40` em `DesktopLayer.qml` |
+| Idioma | Toda UI, textos e mensagens em **pt-BR** |
 
-O `~/.claude/CLAUDE.md` do dono tem regras que valem para agentes: ler código de terceiros antes de instalar, preferir execução local, nunca pedir chaves de API, nada na nuvem sem aprovação, não perturbar as janelas dele (ele usa o PC enquanto trabalhamos), um só cursor (modo padrão de computer-use), e **sempre** rodar `/usr/local/bin/sudo-temp verify` antes de usar sudo.
+**Regras do dono (`~/.claude/CLAUDE.md` e preferências):**
+- **Zero chaves de API e zero contas na nuvem** sem aprovação prévia (Open-Meteo ECMWF, MusicBrainz e LRCLIB opcional não exigem chave).
+- Scripts locais em **Python stdlib puro** (`python3 -I`).
+- **Nunca perturbe as janelas ativas do usuário**: desenvolva e valide visualmente usando `tools/preview.qml` (*offscreen*) antes de rodar `./aplicar.sh`.
+- Sempre rode `/usr/local/bin/sudo-temp verify` antes de usar elevação, caso algum comando precise.
 
-## 3. Arquitetura
+## 3. Arquitetura Atualizada
 
-Estrutura de `package/` (o que o `kpackagetool6` instala):
-
-```
+```text
 package/
-  metadata.json                 id cambrith.wallpaper.interativo, KPackageStructure Plasma/Wallpaper
-  contents/config/main.xml      53 chaves de configuração (ver seção 6)
+  metadata.json                    # id cambrith.wallpaper.interativo, KPackageStructure Plasma/Wallpaper
+  contents/config/main.xml         # 83 chaves de configuração persistidas no KConfig
+  contents/assets/agents/          # 42 PNGs pixel-art gerados por tools/gen_sprites.py
+  contents/images/                 # texturas GPU (vinheta, grão, gota, sombra) via tools/gerar_texturas.py
+  contents/code/
+    agentes.py                     # detector /proc + CPU delta + tail JSONL dos agentes de IA ativos
+    sistema.py                     # stats (/proc, /sys), clima Open-Meteo ECMWF (cache v4), monitor KDE
+    organizar.py                   # biblioteca, playlists, favoritos, offset de letra, Opus 192k, MusicBrainz
+    mpris.py                       # daemon HTTP local (127.0.0.1 + token aleatório) ↔ MPRIS2 D-Bus
+    capa.sh, capa_ajusta.py        # capa embutida/lateral + recorte + cor dominante
+    letra.py                       # .lrc local, tag embutida e busca LRCLIB opcional
   contents/ui/
-    main.qml                    WallpaperItem: vídeo, efeitos, pausa inteligente, injeta a camada de widgets
-    Effects.qml                 vinheta, cor por hora do dia, chuva (partículas), grão
-    WindowWatcher.qml           detecta janela maximizada/tela cheia (TaskManager) para pausar o vídeo
-    DesktopLayer.qml            cérebro da camada: biblioteca de músicas, playlists, estado do player, timer de sono...
-    Movable.qml                 base de arrasto dos widgets (segurar, levantar, inclinar, ímã, salvar posição)
-    ClockWidget.qml             relógio
-    PlayerWidget.qml            player de música (a parte mais trabalhada)
-    CornerControls.qml          canto inferior direito: 3 botões ao passar o mouse + painel + faixa do modo "Organizar"
-    SettingsPanel.qml           painel de ajustes (6 seções) + editor de faixa
-    config.qml                  tela de configuração padrão do Plasma (só um aviso + campos de vídeo e pasta)
-    audio/audio.html + audio.js motor de áudio (página web) + visualizador
-  contents/code/                ferramentas locais chamadas pelo QML
-    organizar.py                biblioteca: listar, organizar, editar, criar playlist, medir volume, letras online
-    capa.sh, capa_ajusta.py     lê capa/cor/letra de uma faixa (com cache em ~/.cache)
-    letra.py                    lê .lrc local ou letra embutida
-  contents/images/              texturas (vinheta, grão, gota, sombra) geradas por tools/gerar_texturas.py
+    main.qml                       # WallpaperItem: vídeo VAAPI, Effects, WindowWatcher, injeta DesktopLayer
+    Effects.qml                    # MultiEffect + vinheta + matiz por hora + chuva + grão + reativo ao grave
+    WindowWatcher.qml              # TaskManager: pausa com janela maximizada/tela cheia
+    DesktopLayer.qml               # cérebro central injetado em contentItem (z: 100000)
+    Movable.qml                    # arrasto com mola, inclinação, ímã e linhas-guia
+    ClockWidget.qml                # relógio + pílula clicável de clima/chuva (ou Pomodoro em modo foco)
+    WeatherPopover.qml             # popover detalhado de clima com prevenção de colisão (avoidItem)
+    PlayerWidget.qml               # player completo (capa/vinil, visualizador, fila, Pomodoro, sono)
+    StatsWidget.qml                # Desempenho (CPU, GPU, RAM, Swap/ZRAM, Disco, Bateria, Monitor do Sistema)
+    AgentsWidget.qml               # Estúdio Pixel-Art 2× (360×136 / 380 px) + lista expansível de agentes
+    CornerControls.qml             # 4 botões no canto (Foco, Ajustes, Música, Vídeo) + faixa Organizar
+    SettingsPanel.qml              # painel lateral (7 seções) + editor de faixa; fecha ao clicar fora
+    config.qml                     # tela mínima nativa do Plasma
+    audio/audio.html + audio.js    # WebEngineView com Web Audio API (2 decks, EQ 5 bandas, FFT)
+tools/
+  gen_sprites.py                   # gera studio_bg.png (180×68), helper.png (10×10) e 8 mascotes × 5 poses
+  gerar_texturas.py                # gera texturas de atmosfera
+  preview.qml                      # renderização offscreen completa sem tocar na tela do usuário
+tests/
+  test_wallpaper.py                # 7 testes unitários e de integração (organizar, sistema/clima v4, agentes, MPRIS2)
 ```
 
-### Decisões técnicas que não são óbvias (leia antes de mexer)
+### Decisões técnicas críticas (leia antes de mexer)
 
-1. **O Plasma não entrega mouse ao papel de parede.** Por isso `main.qml` cria a camada de widgets (`DesktopLayer`) como filha de `main.Window.window.contentItem` com `z: 100000`. Não renomeie essa propriedade para `layer` (conflita com `Item.layer`, que é FINAL); no wallpaper ela se chama `widgets`, e nos widgets o `host`.
-2. **Cache de QML:** atualizar o pacote não basta; é preciso `systemctl --user restart plasma-plasmashell`. O `./aplicar.sh` já faz isso (leva ~6 s e pisca a área de trabalho).
-3. **Vídeo:** `QtMultimedia` (`MediaPlayer` + `VideoOutput`) com decodificação por hardware. `MultiEffect` (brilho/saturação/desfoque) só é ligado quando algum valor sai de zero. O vídeo pausa quando: o usuário pausa; há janela maximizada/tela cheia cobrindo (`PauseWhenMaximized`); ou o desktop está oculto. Pausado = 0% de CPU/GPU.
-4. **Áudio fica numa mini `WebEngineView` transparente** (`audio.html`), porque dá o Web Audio API (analisador, ganhos, dois decks). Comunicação:
-   - página → QML: publica um JSON no `document.title` (a cada 1 s tocando); o QML lê em `onTitleChanged`;
-   - QML → página: `runJavaScript("wp.command(...)")`, `wp.setSettings`, `wp.setPlaylist`.
-   A página tem CSP restrita e só navega para `file://`.
-5. **Ferramentas em Python via `Plasma5Support.DataSource` (engine `executable`).** `DesktopLayer.runTool([...], callback)` monta `python3 -I organizar.py <subcomando> ...`, executa e devolve o JSON da última linha. Há 3 `DataSource`: `metaExec` (capa/tags/letra da faixa atual), `organizeExec` (varredura MusicBrainz) e `toolExec` (genérico).
-6. **Configuração:** `configuration[key] = v` + `writeConfig()` com debounce de 800 ms (`setConfig` em `main.qml`). Valores novos precisam existir em `main.xml`.
-7. **Playlists = subpastas** de `MusicFolder` (um nível; pastas ocultas como `.originais`, `.capas`, `.letras` são ignoradas). A varredura roda `organizar.py listar` e é disparada por `FolderListModel` (raiz + um por subpasta via `Instantiator`) com debounce de 500 ms.
-8. **Cache de tags/volume** em `~/.cache/cambrith-wallpaper/tags.json` (chave: caminho; invalida por mtime+tamanho; versão `v:2`); capas reduzidas em `~/.cache/cambrith-wallpaper/capas/<md5-da-url>.jpg(+.cor)`.
-9. **Prévia sem tocar na área de trabalho do dono:** `tools/preview.qml` renderiza os widgets fora da tela e salva PNGs. Comando:
-   `QT_QUICK_BACKEND=rhi QSG_RHI_BACKEND=opengl QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=kde /usr/lib64/qt6/bin/qml tools/preview.qml -- <pasta de saída>`
-   (sem `QT_QUICK_BACKEND=rhi` os efeitos de GPU, como cantos arredondados da capa, não aparecem). A prévia simula a música tocando; o som real não é testado ali.
-10. **Visualizador sem som:** `tools/visualizador-teste.html` roda o `audio.js` num navegador com volume 0 (as barras leem o sinal antes do volume). Sirva a pasta com `python3 -m http.server` e abra com `?musica=arquivo`.
+1. **O Plasma não entrega mouse ao papel de parede.** Por isso `main.qml` cria `DesktopLayer` como filho de `main.Window.window.contentItem` com `z: 100000`. **Proibido** declarar propriedade `layer` dentro de `WallpaperItem` (`Item.layer` é `FINAL` no Qt6); no wallpaper ela se chama `widgets`, e nos widgets filhos `host`.
+2. **Cache de QML:** atualizar o pacote não recarrega o QML em execução; `./aplicar.sh` reinstala via `kpackagetool6` e reinicia `plasma-plasmashell` (~6 s, pisca a tela).
+3. **Execução de Python (`DataSource`):** `DesktopLayer.runScript(scriptPath, args, callback)` chama `python3 -I <script> ...` via `Plasma5Support.DataSource` (`executable`) e faz `JSON.parse` na **última linha** de `stdout`. Todo script chamado pelo QML deve imprimir um único JSON válido nessa linha.
+4. **Áudio (`WebEngineView`):** CSP estrita (`file://` apenas). Envia estado ao QML pelo `document.title` (`onTitleChanged`) e recebe comandos via `runJavaScript("wp....")`.
+5. **MPRIS2 (`mpris.py`):** daemon HTTP em `127.0.0.1` autenticado por `X-Token` efêmero (`secrets.token_hex(32)`), conectado ao D-Bus (`org.mpris.MediaPlayer2.*`).
+6. **Caches em `~/.cache/cambrith-wallpaper/`:**
+   - `clima.json` (**versão `v: 4`** em `sistema.py`): ao alterar o schema de `cmd_clima`, incremente `"v"` para invalidar caches antigos automaticamente.
+   - `cpu.json` e `agentes_cpu.json`: ticks anteriores de `/proc` para cálculo de delta de CPU.
+   - `tags.json` (`v:2`) e `capas/`: tags, LUFS e capas em miniatura.
+7. **Regras estritas de QML / Qt 6.11 (`qmllint`):**
+   - `font.pixelSize` **sempre inteiro** (floats falham ao carregar no Qt6).
+   - Dentro de `RowLayout`/`ColumnLayout`/`GridLayout`, use **`Layout.preferredWidth` / `Layout.preferredHeight`** em vez de `width`/`height` diretos (zero avisos `[Quick.layout-positioning]`).
+   - Sprites em pixel-art devem usar `smooth: false` e escala inteira (`2×`: cenário `180×68` → `360×136`, mascotes `16×16` → `32×32`, ajudante `10×10` → `20×20`).
+   - Atenção ao editar `SettingsPanel.qml`: vários grupos têm títulos iguais (ex.: `"Posição na tela"` aparece em mais de uma seção).
+8. **Coletor de agentes (`agentes.py`):**
+   - Só lista agentes realmente abertos agora, sem daemons ociosos (`fcc-server`, `jarvis serve`, `open_webui`, `dsh web --no-open`) e sem helpers (`--type=renderer`, `disclaimer`, `language_server`, `cowork-linux-helper`, `computer-use-linux mcp` — nunca filtrar `"computer-use-linux"` puro por causa de `--add-dir=.../computer-use-linux` no `claude`).
+   - Consolida `claude-desktop` + subprocesso `claude`, priorizando a tríade (`Claude` → `Antigravity` → `Nod` → `Minerva Dev` → `Minerva` → `Codex` → `Gemini CLI`).
+9. **Prévia e verificação antes de `./aplicar.sh`:**
+   ```bash
+   python3 -I tools/gen_sprites.py
+   python3 -I -m py_compile package/contents/code/*.py tools/*.py
+   /usr/lib64/qt6/bin/qmllint --unqualified disable package/contents/ui/*.qml
+   python3 -I tests/test_wallpaper.py
+   python3 -I package/contents/code/agentes.py
+   QT_QUICK_BACKEND=rhi QSG_RHI_BACKEND=opengl QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=kde \
+     /usr/lib64/qt6/bin/qml tools/preview.qml -- /tmp/previa
+   ```
+   *(No `preview.qml`, o aviso de `Connections { target: layer.wallpaper.configuration }` sobre `onValueChanged` é esperado porque o mock usa um objeto JS simples em vez de `KConfigPropertyMap`.)*
+10. **Visualizador sem som:** `tools/visualizador-teste.html` roda o `audio.js` num navegador com volume 0. Sirva a pasta com `python3 -m http.server` e abra com `?musica=arquivo`.
 
 ## 4. O que existe hoje (funcionalidades)
 
