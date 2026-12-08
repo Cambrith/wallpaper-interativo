@@ -50,6 +50,7 @@ Window {
             "MprisEnabled": true, "ShowPomodoro": true, "PomodoroFocusMin": 25, "PomodoroShortMin": 5, "PomodoroLongMin": 15,
             "PomodoroAutoFocusMode": true, "PomodoroAutoBreak": false, "PomodoroAutoFocus": false,
             "PomodoroSoundStart": true, "PomodoroSoundEnd": true, "PomodoroSoundStyle": "sino", "PomodoroSoundVolume": 70,
+            "PomodoroWhiteNoise": true, "PomodoroNoiseVolume": 40,
             "EqEnabled": true, "EqPreset": "graves", "EqBands": "5,3,0,1,2",
             "ShowStats": true, "StatsStyle": "completo", "StatsX": 0.049, "StatsY": 0.69, "StatsInterval": 3, "StatsHideIp": true,
             "ShowAgents": true, "AgentsStyle": "completo", "AgentsHideWhenIdle": false, "AgentsX": 0.764, "AgentsY": 0.64,

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <style type="text/css" id="current-color-scheme">.ColorScheme-Text { color: #eef3fb; }</style>
+  <rect class="ColorScheme-Text" fill="currentColor" x="2.2" y="10.2" width="1.9" height="3.6" rx="0.95"/>
+  <rect class="ColorScheme-Text" fill="currentColor" x="5.6" y="7.2" width="1.9" height="9.6" rx="0.95"/>
+  <rect class="ColorScheme-Text" fill="currentColor" x="9.0" y="3.6" width="1.9" height="16.8" rx="0.95"/>
+  <rect class="ColorScheme-Text" fill="currentColor" x="12.4" y="6.0" width="1.9" height="12.0" rx="0.95"/>
+  <rect class="ColorScheme-Text" fill="currentColor" x="15.8" y="8.6" width="1.9" height="6.8" rx="0.95"/>
+  <rect class="ColorScheme-Text" fill="currentColor" x="19.2" y="10.6" width="1.9" height="2.8" rx="0.95"/>
+</svg>

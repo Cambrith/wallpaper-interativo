@@ -126,6 +126,11 @@ Item {
         return "custom";
     }
 
+    // ruído branco: soa só enquanto o foco está correndo (pausas e timer parado ficam em silêncio)
+    readonly property bool pomoNoiseActive: !!cfg.PomodoroWhiteNoise && pomoRunning && pomoPhase === "focus" && !wallpaper.isPreview
+    function togglePomoNoise() {
+        wallpaper.setConfig("PomodoroWhiteNoise", !cfg.PomodoroWhiteNoise);
+    }
     function haltMusicForPomodoro() {
         saveResume();
         if (sleepMode !== 0)
@@ -1179,7 +1184,9 @@ Item {
             visible: wallpaper.desktopVisible,
             pomodoroActive: (typeof player !== "undefined" && player && player.cardMode === "pomodoro") || layer.pomoRunning,
             pomoSoundStyle: cfg.PomodoroSoundStyle || "sino",
-            pomoSoundVolume: Math.max(0.1, Math.min(1, (Number(cfg.PomodoroSoundVolume) || 70) / 100))
+            pomoSoundVolume: Math.max(0.1, Math.min(1, (Number(cfg.PomodoroSoundVolume) || 70) / 100)),
+            noiseActive: layer.pomoNoiseActive,
+            noiseVolume: Math.max(0.05, Math.min(1, (Number(cfg.PomodoroNoiseVolume) || 40) / 100))
         })})`);
     }
 

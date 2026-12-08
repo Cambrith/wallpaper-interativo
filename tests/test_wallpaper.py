@@ -1191,6 +1191,7 @@ class FakeAudio {
     this.duration = 180;
     this.preload = "auto";
     this._listeners = {};
+    (FakeAudio.all = FakeAudio.all || []).push(this);
   }
   getAttribute(k) { return k === "src" ? (this.src || null) : null; }
   removeAttribute(k) { if (k === "src") this.src = ""; }
@@ -1325,7 +1326,31 @@ sandbox.wp.command("chime");
 const c = globalThis._lastAudioCtx;
 if (!c || (c.oscCount - beforeOsc) < 16) throw new Error("Esperava osciladores criados para os 4 eventos Pomodoro");
 if (c.disconnectedCount < 32) throw new Error("Esperava cleanup disconnect dos nos de audio");
+
+// Ruido branco: liga com noiseActive, fica fora da musica, alterna elementos perto do fim e desliga com fade
+const base = { volume: 0.6, shuffle: false, repeatCount: 0, autoplay: false, visualizer: true, reactive: true, eqEnabled: false, eqBands: [0,0,0,0,0], accent: "#7fc4ff", visible: true, pomodoroActive: true };
+(async () => {
+sandbox.wp.setSettings(Object.assign({}, base, { noiseActive: true, noiseVolume: 0.4 }));
+const audiosBefore = FakeAudio.all.length;
+const nEls = FakeAudio.all.slice(-2);
+if (nEls.length !== 2 || !nEls.every(e => /ruido-branco\.opus$/.test(e.src))) throw new Error("Esperava 2 elementos de ruido com ruido-branco.opus");
+if (nEls[0].paused) throw new Error("Ruido deveria tocar com noiseActive=true");
+st = JSON.parse(doc.title);
+if (st.playing) throw new Error("Ruido nao pode retomar a musica");
+// perto do fim do arquivo, o segundo elemento assume (crossfade sem corte)
+nEls[0].duration = 290; nEls[0].currentTime = 287;
+await new Promise(r => setTimeout(r, 320));
+if (nEls[1].paused || nEls[1].currentTime !== 0) throw new Error("Esperava o segundo elemento de ruido iniciando do zero na emenda");
+sandbox.wp.setSettings(Object.assign({}, base, { noiseActive: false, noiseVolume: 0.4 }));
+await new Promise(r => setTimeout(r, 1400));
+if (!nEls.every(e => e.paused)) throw new Error("Ruido deveria parar apos noiseActive=false");
+sandbox.wp.setSettings(Object.assign({}, base, { noiseActive: true, noiseVolume: 0.4 }));
+if (FakeAudio.all.length !== audiosBefore) throw new Error("Nao deve recriar elementos de ruido ao religar");
+sandbox.wp.setSettings(Object.assign({}, base, { noiseActive: false, noiseVolume: 0.4 }));
+await new Promise(r => setTimeout(r, 4200));
 console.log("OK");
+process.exit(0);
+})().catch(e => { console.error(e && e.stack || e); process.exit(1); });
 """
         res = subprocess.run(["node", "-e", harness, str(audio_js)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)

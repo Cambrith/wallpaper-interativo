@@ -37,7 +37,7 @@ Rectangle {
     readonly property var sections: [
         { id: "fundo", group: "Ambiente", name: "Fundo", icon: "camera-video-symbolic", desc: "Vídeos de fundo, reprodução e ajustes de imagem." },
         { id: "atmosfera", group: "Ambiente", name: "Atmosfera", icon: "weather-showers-symbolic", desc: "Luz ambiente, luz reativa à música e clima visual." },
-        { id: "foco", group: "Mídia e Foco", name: "Pomodoro e Foco", icon: Qt.resolvedUrl("../assets/icons/pomodoro.svg"), desc: "Ritmo, tempos, alertas sonoros e automação do Modo Foco." },
+        { id: "foco", group: "Mídia e Foco", name: "Pomodoro e Foco", icon: Qt.resolvedUrl("../assets/icons/pomodoro.svg"), desc: "Ritmo, tempos, alertas, ruído branco e automação do Modo Foco." },
         { id: "player", group: "Mídia e Foco", name: "Player", icon: "media-playlist-play-symbolic", desc: "Aparência do cartão, reprodução, letras e equalizador." },
         { id: "musicas", group: "Mídia e Foco", name: "Biblioteca", icon: "folder-music-symbolic", desc: "Pasta, espaço em disco, playlists, organização e faixas." },
         { id: "relogio", group: "Widgets", name: "Relógio e Clima", icon: "clock-symbolic", desc: "Hora, data, previsão Open-Meteo, alinhamento e estilo." },
@@ -563,6 +563,17 @@ Rectangle {
                                 desc: "Ouça os toques de início e fim sem iniciar o timer"
                                 Pill { text: "Início"; onClicked: panel.host.testPomoSound("start") }
                                 Pill { text: "Fim"; accent: true; onClicked: panel.host.testPomoSound("end_focus") }
+                            }
+                        }
+                        Group {
+                            title: "Som de fundo"
+                            ToggleRow { label: "Ruído branco durante o foco"; desc: "Som contínuo e suave para concentração; para nas pausas"; key: "PomodoroWhiteNoise" }
+                            SliderRow {
+                                label: "Volume do ruído"
+                                key: "PomodoroNoiseVolume"
+                                from: 5; to: 100; step: 5; integer: true
+                                fmt: v => Math.round(v) + "%"
+                                enabledIf: !!panel.cfg.PomodoroWhiteNoise
                             }
                         }
                         Group {

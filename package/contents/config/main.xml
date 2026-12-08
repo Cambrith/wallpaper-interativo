@@ -96,6 +96,8 @@
     <entry name="PomodoroSoundEnd" type="Bool"><default>true</default></entry>
     <entry name="PomodoroSoundStyle" type="String"><default>sino</default></entry>
     <entry name="PomodoroSoundVolume" type="Int"><default>70</default></entry>
+    <entry name="PomodoroWhiteNoise" type="Bool"><default>false</default></entry>
+    <entry name="PomodoroNoiseVolume" type="Int"><default>40</default></entry>
     <entry name="EqEnabled" type="Bool"><default>false</default></entry>
     <entry name="EqPreset" type="String"><default>padrao</default></entry>
     <entry name="EqBands" type="String"><default>0,0,0,0,0</default></entry>

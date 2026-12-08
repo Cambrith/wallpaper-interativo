@@ -2,7 +2,7 @@
 
 Guia completo de arquitetura, roteamento rápido por tarefa, regras do ambiente, armadilhas já resolvidas e checklist de validação para qualquer agente de IA (**Claude**, **Antigravity**, **Codex**, **Minerva**, **Nod**) implementar melhorias nos widgets ou na área de trabalho sem causar regressões.
 
-- **Atualizado em:** 08/12/2026 (baseado no commit `44d3cc9`)
+- **Atualizado em:** 08/12/2026 (inclui o ruído branco do Pomodoro)
 - **Dono:** `cambrith` (pt-BR)
 - **Repositório:** `https://github.com/Cambrith/wallpaper-interativo.git` (branch `main`)
 - **Diretório local:** `/home/cambrith/Projetos/wallpaper-interativo`
@@ -22,7 +22,7 @@ Guia completo de arquitetura, roteamento rápido por tarefa, regras do ambiente,
 
 ### Regras inegociáveis ao trabalhar neste projeto
 1. **Visual limpo e sem poluição:** `cambrith` rejeita texto redundante/cortado, elementos apertados, cores agressivas ou sobreposições. Sempre inspecione capturas em prévia offscreen antes de aplicar.
-2. **Zero chaves de API ou serviços pagos na nuvem** sem pedir aprovação antes. As únicas integrações externas gratuitas e anônimas atuais são **Open-Meteo ECMWF** (clima), **MusicBrainz + Cover Art Archive** (metadados/capas sob demanda) e **LRCLIB** (letras sincronizadas oficiais).
+2. **Zero chaves de API ou serviços pagos na nuvem** sem pedir aprovação antes. As únicas integrações externas gratuitas e anônimas atuais são **Open-Meteo ECMWF** (clima), **MusicBrainz + Cover Art Archive** (metadados/capas sob demanda) e **LRCLIB** (letras sincronizadas oficiais). Sons embutidos (ex.: ruído branco) são arquivos locais do pacote, nunca streaming.
 3. **Python stdlib puro:** todo script chamado pelo QML roda em modo isolado `python3 -I`. Não dependa de pacotes `pip` terceiros dentro de `package/contents/code/`.
 4. **Não atrapalhar janelas do usuário:** nunca alterne ou maximize janelas reais da área de trabalho para testar; use `tools/preview.qml` (`QT_QPA_PLATFORM=offscreen qml6`).
 5. **Aviso antes de `./aplicar.sh`:** o script atualiza via `kpackagetool6` e **reinicia o `plasma-plasmashell`** (~6 s piscando a tela/painéis). Evite rodar sem necessidade durante o trabalho iterativo; valide tudo offscreen antes.
@@ -41,7 +41,7 @@ Guia completo de arquitetura, roteamento rápido por tarefa, regras do ambiente,
 | **Player, fila, capa ou visualizador** | [PlayerWidget.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/PlayerWidget.qml), [audio.js](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/audio/audio.js), [capa.sh](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/code/capa.sh) | `audio.js` roda em `WebEngineView` invisível/ativo e publica estado no `document.title` JSON. |
 | **Letras sincronizadas (palavra a palavra)** | [organizar.py](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/code/organizar.py), [letra.py](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/code/letra.py), [DesktopLayer.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/DesktopLayer.qml), [PlayerWidget.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/PlayerWidget.qml) | Letras ficam em modo dedicado (`cardMode === "lyrics"`), **nunca** sobrepostas ao visualizador do modo música. |
 | **Favoritos e biblioteca de músicas** | [organizar.py](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/code/organizar.py), [DesktopLayer.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/DesktopLayer.qml), [PlayerWidget.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/PlayerWidget.qml), [SettingsPanel.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/SettingsPanel.qml) | Favoritos são gravados em `~/.config/cambrith-wallpaper/favorites.json` (nunca regravar áudio com `ffmpeg`). |
-| **Pomodoro, sons e Modo Foco / DND** | [DesktopLayer.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/DesktopLayer.qml), [PlayerWidget.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/PlayerWidget.qml), [foco.py](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/code/foco.py), [audio.js](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/audio/audio.js) | `foco.py` controla D-Bus `org.freedesktop.Notifications.Inhibit`; `audio.js` sintetiza chimes Web Audio. |
+| **Pomodoro, sons, ruído branco e Modo Foco / DND** | [DesktopLayer.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/DesktopLayer.qml), [PlayerWidget.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/PlayerWidget.qml), [SettingsPanel.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/SettingsPanel.qml), [foco.py](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/code/foco.py), [audio.js](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/audio/audio.js), `assets/sons/` | `foco.py` controla D-Bus `org.freedesktop.Notifications.Inhibit`; `audio.js` sintetiza chimes Web Audio e toca o ruído branco em loop sem emenda (ver 4.6). |
 | **Painel de configurações / canto** | [SettingsPanel.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/SettingsPanel.qml), [CornerControls.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/CornerControls.qml) | 3 categorias e 8 seções no painel lateral (`z: 100` em `CornerControls` para ficar acima do `PlayerWidget`). |
 | **Cartão de desempenho (CPU/GPU/RAM)** | [StatsWidget.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/StatsWidget.qml), [sistema.py](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/code/sistema.py) | Coleta local via `/proc` e `/sys` + abre `plasma-systemmonitor` no clique. |
 | **Estúdio Pixel-Art dos Agentes de IA** | [AgentsWidget.qml](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/ui/AgentsWidget.qml), [agentes.py](file:///home/cambrith/Projetos/wallpaper-interativo/package/contents/code/agentes.py), [gen_sprites.py](file:///home/cambrith/Projetos/wallpaper-interativo/tools/gen_sprites.py) | Sprites `2×` sem suavização (`smooth: false`); detector consolida CLIs/logs ativos sem daemons ociosos. |
@@ -60,11 +60,12 @@ wallpaper-interativo/
 ├── package/
 │   ├── metadata.json                    # KPackageStructure Plasma/Wallpaper (id: cambrith.wallpaper.interativo)
 │   └── contents/
-│       ├── config/main.xml              # 94 chaves de configuração persistidas no KConfig
+│       ├── config/main.xml              # 96 chaves de configuração persistidas no KConfig
 │       ├── assets/
 │       │   ├── icons/                   # SVGs monocromáticos com .ColorScheme-Text:
 │       │   │                            # pomodoro.svg, focus-target.svg, lyrics.svg,
-│       │   │                            # heart-filled.svg, heart-outline.svg
+│       │   │                            # heart-filled.svg, heart-outline.svg, white-noise.svg
+│       │   ├── sons/ruido-branco.opus   # Ruído branco do Pomodoro (4m50s, loop sem emenda, -20 LUFS)
 │       │   └── agents/                  # Sprites pixel-art (gen_sprites.py) + ai_icon.svg
 │       ├── images/                      # Texturas GPU (gerar_texturas.py)
 │       ├── code/
@@ -91,8 +92,8 @@ wallpaper-interativo/
 │           ├── config.qml               # Tela mínima nativa no diálogo do Plasma
 │           └── audio/
 │               ├── audio.html
-│               └── audio.js             # Web Audio (2 decks, LUFS, EQ 5 bandas, FFT, chimes, clock 200ms)
-├── tests/test_wallpaper.py              # 21 testes unitários e de integração (inclui Node VM para audio.js)
+│               └── audio.js             # Web Audio (2 decks, LUFS, EQ 5 bandas, FFT, chimes, ruído branco, clock 200ms)
+├── tests/test_wallpaper.py              # 21 testes unitários e de integração (inclui Node VM para audio.js e o ruído branco)
 └── tools/
     ├── preview.qml                      # Renderiza todos os widgets e modos em PNGs offscreen
     ├── gen_sprites.py / gerar_texturas.py / medir-ab.sh / visualizador-teste.html
@@ -154,6 +155,17 @@ wallpaper-interativo/
 - **DND automático (`foco.py`):** ao iniciar foco com `PomodoroAutoFocusMode` e `FocusDoNotDisturb` ativos, executa `foco.py --enable --watch-plasma`, mantendo `org.freedesktop.Notifications.Inhibit` vivo e liberando automaticamente caso o foco pause, termine ou o Plasma feche.
 - **Ícones semânticos:** substituição completa do antigo `view-private-symbolic` por `pomodoro.svg`, `focus-target.svg` e `notifications-disabled-symbolic`.
 
+### 4.6. Ruído Branco Durante o Foco
+- **Onde aparece:** linha própria no cartão Pomodoro (`noiseBar` em `PlayerWidget.qml`, abaixo dos controles): pílula **"Ruído branco"** liga/desliga + barra de volume + `%`. O cartão cresceu ~52 px para acomodar a linha sem apertar nada (a altura vem de `pomoCol.implicitHeight`, então não há número fixo a ajustar). Também em Ajustes → Pomodoro e Foco → grupo **"Som de fundo"**.
+- **Chaves KConfig:** `PomodoroWhiteNoise` (Bool, padrão `false`) e `PomodoroNoiseVolume` (Int `5..100`, padrão `40`).
+- **Quando soa:** `DesktopLayer.pomoNoiseActive = PomodoroWhiteNoise && pomoRunning && pomoPhase === "focus" && !isPreview`. É enviado em `sendSettings()` como `noiseActive`/`noiseVolume`; todas as funções do Pomodoro (`pomoStart/Pause/Reset/Skip/FinishPhase`) já chamam `sendSettings()`, então o ruído entra com fade de 2,5 s, para com fade de 1,2 s nas pausas e **não toca nos intervalos**. Não adicione chamadas imperativas extras: o estado é declarativo.
+- **Arquivo:** `assets/sons/ruido-branco.opus` foi gerado do MP3 baixado pelo dono (`themediaguy-soft-soothing-deep-white-noise-378857.mp3`, Pixabay, 5 min, −15,5 LUFS). O original tinha só 5 min, menos que um foco de 25 min; por isso foi preparado para **loop infinito**: os 10 s finais foram mesclados (crossfade de potência constante) com os 10 s iniciais, ficando 4m50s sem salto de RMS na emenda, normalizado a −20 LUFS e codificado em Opus 112 kbps (~3,7 MB). Comando para regerar:
+  ```bash
+  ffmpeg -i ORIGEM.mp3 -filter_complex "[0:a]asplit=2[x][y];[x]atrim=10:300,asetpts=PTS-STARTPTS[body];[y]atrim=0:10,asetpts=PTS-STARTPTS[head];[body][head]acrossfade=d=10:c1=qsin:c2=qsin,volume=-4.5dB[o]" -map "[o]" -c:a libopus -b:a 112k -map_metadata -1 package/contents/assets/sons/ruido-branco.opus
+  ```
+- **Motor em `audio.js` (`noise*`):** dois elementos `Audio` se revezam; 4 s antes do fim do arquivo o próximo começa do zero com curva seno/cosseno (`setValueCurveAtTime`), então o ruído dura o foco inteiro (25, 50 ou 52 min) sem corte. Não usar `el.loop = true` (o Chromium pode deixar um micro-silêncio audível na emenda). O ruído vai para `ctx.destination` num ganho próprio (`noise.out`), **fora** do `master`/EQ/analisador: não muda o volume da música, não move o visualizador e não dispara a luz reativa. Volume com curva perceptiva `v^1.6`.
+- **Caminho relativo:** `NOISE_SRC = "../../assets/sons/ruido-branco.opus"` resolve a partir de `ui/audio/audio.html`; a CSP (`media-src file:`) já permite.
+
 ---
 
 ## 5. Checklist Obrigatório Antes de Finalizar Qualquer Alteração
@@ -173,7 +185,7 @@ python3 -m unittest tests/test_wallpaper.py
 # 4. Prévia visual offscreen (sem mexer na tela do usuário)
 mkdir -p /tmp/wp-previa
 QT_QUICK_BACKEND=rhi QSG_RHI_BACKEND=opengl QT_QPA_PLATFORM=offscreen \
-  /usr/lib64/qt6/bin/qml6 tools/preview.qml -- /tmp/wp-previa
+  /usr/bin/qml6 tools/preview.qml -- /tmp/wp-previa
 ```
 
 Inspecione os PNGs gerados em `/tmp/wp-previa/` (ex.: `1-normal.png`, `1c-pomodoro.png`, `1i-letras.png`, `3-painel-foco.png`, etc.). Só depois de validar visualmente:
@@ -194,6 +206,7 @@ git add -A && git commit -m "feat/fix: descrição clara em pt-BR" && git push o
 ## 6. Histórico Recente e Limitações Conhecidas
 
 ### Commits recentes em `main`
+- *(este commit)*: Ruído branco opcional durante o foco do Pomodoro (loop sem emenda, volume próprio, cartão ampliado, grupo "Som de fundo" nos Ajustes).
 - `44d3cc9`: Coração vermelho preenchido nos favoritos (`heart-filled.svg`/`heart-outline.svg`), toggle sem reescrever áudio (`favorites.json`) e preservação de `LUFS`.
 - `a71bcc6`: Precisão de sincronia palavra a palavra (LRCLIB `lyricsfile` + `_words_are_sane`, relógio `audio.js` `200ms`/`latency`, auto-offset via `ffmpeg silencedetect`, ataque vocal imediato e barra `± Sinc`).
 - `1983c25`: Refatoração do Pomodoro (tema vermelho, frases contextuais, sons start/end, D-Bus DND em `foco.py`, painel em 3 categorias / 8 seções e visão dedicada de letras).
@@ -201,5 +214,5 @@ git add -A && git commit -m "feat/fix: descrição clara em pt-BR" && git push o
 
 ### Limitações conhecidas
 - **Campos de texto na área de trabalho sob Wayland:** em algumas composições, digitar em caixas de texto dentro do wallpaper em Wayland exige verificação na sessão real (alternativa funcional para playlists/tags existe via pastas e `organizar.py`).
-- **Testes auditivos reais:** fades, chimes Web Audio, normalização `-14 LUFS` e sincronia subjetiva fina podem ser validados auditivamente apenas pelo dono (agentes validam via prévia offscreen, `tests/test_wallpaper.py`, inspeção de espectrograma/RMS e `audio.js` em Node VM).
+- **Testes auditivos reais:** fades, chimes Web Audio, ruído branco (volume/emenda), normalização `-14 LUFS` e sincronia subjetiva fina podem ser validados auditivamente apenas pelo dono (agentes validam via prévia offscreen, `tests/test_wallpaper.py`, inspeção de espectrograma/RMS e `audio.js` em Node VM).
 - **Backup & tamanho do repo:** `videos/` e `backup/` ficam no repositório (~13 MB); nunca exponha segredos nem dados sensíveis ao editar arquivos públicos.

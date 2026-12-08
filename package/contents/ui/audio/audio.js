@@ -19,6 +19,8 @@ const state = {
     pomodoroActive: false,
     pomoSoundStyle: "sino",
     pomoSoundVolume: 0.7,
+    noiseActive: false,   // ruído branco tocando agora (foco do Pomodoro em andamento)
+    noiseVolume: 0.4,
   },
   playlist: [],
   order: [],
@@ -609,6 +611,113 @@ function playPomoCue(kind, styleOverride, volOverride) {
   schedule();
 }
 
+// ---------- ruído branco do Pomodoro ----------
+// Toca só durante o foco, em loop contínuo: dois elementos se revezam com crossfade de potência
+// constante perto do fim do arquivo, então não há corte nem estalo, seja o foco de 25 ou 90 min.
+// Vai direto para a saída (fora do master/analisador): não mexe no volume da música nem no visualizador.
+const NOISE_SRC = "../../assets/sons/ruido-branco.opus";
+const NOISE_XFADE = 4;      // segundos de sobreposição na emenda
+const NOISE_FADE_IN = 2.5;
+const NOISE_FADE_OUT = 1.2;
+const noise = { els: [], gains: [], out: null, cur: 0, on: false, swapping: false, timer: null, stopTimer: null };
+
+function noiseGraph() {
+  if (noise.out) return true;
+  if (!ensureGraph()) return false;
+  noise.out = ctx.createGain();
+  noise.out.gain.value = 0;
+  noise.out.connect(ctx.destination);
+  for (let i = 0; i < 2; i++) {
+    const el = new Audio();
+    el.preload = "auto";
+    el.src = NOISE_SRC;
+    const g = ctx.createGain();
+    g.gain.value = i === 0 ? 1 : 0;
+    ctx.createMediaElementSource(el).connect(g);
+    g.connect(noise.out);
+    noise.els.push(el);
+    noise.gains.push(g);
+  }
+  return true;
+}
+function noiseLevel() {
+  const v = Number(state.settings.noiseVolume);
+  // curva perceptiva: 40% na barra ≈ fundo discreto
+  return Math.pow(Math.max(0, Math.min(1, isFinite(v) ? v : 0.4)), 1.6);
+}
+function noiseSwap() {
+  const a = noise.cur, b = 1 - a;
+  const next = noise.els[b];
+  noise.swapping = true;
+  next.currentTime = 0;
+  const p = next.play();
+  if (p && typeof p.catch === "function") p.catch(() => {});
+  const t = ctx.currentTime, n = 32;
+  const fadeIn = new Float32Array(n), fadeOut = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = i / (n - 1);
+    fadeIn[i] = Math.sin(x * Math.PI / 2);
+    fadeOut[i] = Math.cos(x * Math.PI / 2);
+  }
+  for (const g of noise.gains) g.gain.cancelScheduledValues(t);
+  if (noise.gains[b].gain.setValueCurveAtTime) {
+    noise.gains[b].gain.setValueCurveAtTime(fadeIn, t, NOISE_XFADE);
+    noise.gains[a].gain.setValueCurveAtTime(fadeOut, t, NOISE_XFADE);
+  } else {
+    ramp(noise.gains[b].gain, 1, NOISE_XFADE);
+    ramp(noise.gains[a].gain, 0, NOISE_XFADE);
+  }
+  noise.cur = b;
+  setTimeout(() => {
+    noise.els[a].pause();
+    noise.swapping = false;
+  }, NOISE_XFADE * 1000 + 80);
+}
+function noiseWatch() {
+  if (!noise.on || noise.swapping) return;
+  const el = noise.els[noise.cur];
+  if (isFinite(el.duration) && el.duration > NOISE_XFADE * 2 && el.duration - el.currentTime <= NOISE_XFADE + 0.3) noiseSwap();
+  else if (el.paused) { const p = el.play(); if (p && typeof p.catch === "function") p.catch(() => {}); }
+}
+function noiseStart() {
+  if (!noiseGraph()) return;
+  if (noise.stopTimer) { clearTimeout(noise.stopTimer); noise.stopTimer = null; }
+  noise.on = true;
+  const el = noise.els[noise.cur];
+  const t = ctx.currentTime;
+  noise.gains[noise.cur].gain.cancelScheduledValues(t);
+  noise.gains[noise.cur].gain.setValueAtTime(1, t);
+  if (!noise.swapping) {
+    noise.gains[1 - noise.cur].gain.cancelScheduledValues(t);
+    noise.gains[1 - noise.cur].gain.setValueAtTime(0, t);
+  }
+  if (el.paused) { const p = el.play(); if (p && typeof p.catch === "function") p.catch(() => {}); }
+  ramp(noise.out.gain, noiseLevel(), NOISE_FADE_IN);
+  if (!noise.timer) noise.timer = setInterval(noiseWatch, 250);
+}
+function noiseStop() {
+  if (!noise.on) return;
+  noise.on = false;
+  if (noise.timer) { clearInterval(noise.timer); noise.timer = null; }
+  if (!noise.out) return;
+  ramp(noise.out.gain, 0, NOISE_FADE_OUT);
+  noise.stopTimer = setTimeout(() => {
+    noise.stopTimer = null;
+    if (noise.on) return;
+    for (const el of noise.els) el.pause();
+    noise.swapping = false;
+  }, NOISE_FADE_OUT * 1000 + 80);
+}
+// chamado a cada setSettings: o QML diz se o ruído deve soar agora (foco rodando + opção ligada)
+function syncNoise() {
+  if (state.settings.noiseActive) {
+    if (!noise.on) noiseStart();
+    else if (noise.out) ramp(noise.out.gain, noiseLevel(), 0.15);
+  } else {
+    noiseStop();
+  }
+}
+
 for (const d of decks) {
   d.el.addEventListener("ended", () => {
     if (d !== A()) return;
@@ -809,6 +918,7 @@ window.wp = {
       bassLevel = 0;
       publish(true);
     }
+    syncNoise();
     loop.wake();
   },
   setPlaylist(list, opts = {}) {
