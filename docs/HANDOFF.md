@@ -65,7 +65,7 @@ wallpaper-interativo/
 │       │   ├── icons/                   # SVGs monocromáticos com .ColorScheme-Text:
 │       │   │                            # pomodoro.svg, focus-target.svg, lyrics.svg,
 │       │   │                            # heart-filled.svg, heart-outline.svg, white-noise.svg
-│       │   ├── sons/ruido-branco.opus   # Ruído branco do Pomodoro (4m50s, loop sem emenda, -20 LUFS)
+│       │   ├── sons/ruido-branco.opus   # Ruído de foco sintetizado (4 min, loop perfeito, -20 LUFS) — tools/gerar_ruido.py
 │       │   └── agents/                  # Sprites pixel-art (gen_sprites.py) + ai_icon.svg
 │       ├── images/                      # Texturas GPU (gerar_texturas.py)
 │       ├── code/
@@ -96,7 +96,7 @@ wallpaper-interativo/
 ├── tests/test_wallpaper.py              # 21 testes unitários e de integração (inclui Node VM para audio.js e o ruído branco)
 └── tools/
     ├── preview.qml                      # Renderiza todos os widgets e modos em PNGs offscreen
-    ├── gen_sprites.py / gerar_texturas.py / medir-ab.sh / visualizador-teste.html
+    ├── gen_sprites.py / gerar_texturas.py / gerar_ruido.py / medir-ab.sh / visualizador-teste.html
 ```
 
 ### Persistência e caches fora do repositório
@@ -156,15 +156,13 @@ wallpaper-interativo/
 - **Ícones semânticos:** substituição completa do antigo `view-private-symbolic` por `pomodoro.svg`, `focus-target.svg` e `notifications-disabled-symbolic`.
 
 ### 4.6. Ruído Branco Durante o Foco
-- **Onde aparece:** linha própria no cartão Pomodoro (`noiseBar` em `PlayerWidget.qml`, abaixo dos controles): pílula **"Ruído branco"** liga/desliga + barra de volume + `%`. O cartão cresceu ~52 px para acomodar a linha sem apertar nada (a altura vem de `pomoCol.implicitHeight`, então não há número fixo a ajustar). Também em Ajustes → Pomodoro e Foco → grupo **"Som de fundo"**.
+- **Interface minimalista (pedido do dono):** só um ícone (`white-noise.svg`) no cabeçalho do cartão Pomodoro, à esquerda de Ajustes. Clique liga/desliga. Com ele ligado, passar o mouse abre um mini-volume (96 px) que cresce **para a esquerda por cima do selo DND** (o slot no `RowLayout` é fixo em 28 px, então nada é empurrado para fora do cartão); roda do mouse e setas ←/→ ajustam de 5 em 5. O cartão **não** ganhou altura. Não volte a colocar uma faixa larga com botão + barra (foi rejeitada como poluída). Também em Ajustes → Pomodoro e Foco → grupo **"Som de fundo"**.
 - **Chaves KConfig:** `PomodoroWhiteNoise` (Bool, padrão `false`) e `PomodoroNoiseVolume` (Int `5..100`, padrão `40`).
-- **Quando soa:** `DesktopLayer.pomoNoiseActive = PomodoroWhiteNoise && pomoRunning && pomoPhase === "focus" && !isPreview`. É enviado em `sendSettings()` como `noiseActive`/`noiseVolume`; todas as funções do Pomodoro (`pomoStart/Pause/Reset/Skip/FinishPhase`) já chamam `sendSettings()`, então o ruído entra com fade de 2,5 s, para com fade de 1,2 s nas pausas e **não toca nos intervalos**. Não adicione chamadas imperativas extras: o estado é declarativo.
-- **Arquivo:** `assets/sons/ruido-branco.opus` foi gerado do MP3 baixado pelo dono (`themediaguy-soft-soothing-deep-white-noise-378857.mp3`, Pixabay, 5 min, −15,5 LUFS). O original tinha só 5 min, menos que um foco de 25 min; por isso foi preparado para **loop infinito**: os 10 s finais foram mesclados (crossfade de potência constante) com os 10 s iniciais, ficando 4m50s sem salto de RMS na emenda, normalizado a −20 LUFS e codificado em Opus 112 kbps (~3,7 MB). Comando para regerar:
-  ```bash
-  ffmpeg -i ORIGEM.mp3 -filter_complex "[0:a]asplit=2[x][y];[x]atrim=10:300,asetpts=PTS-STARTPTS[body];[y]atrim=0:10,asetpts=PTS-STARTPTS[head];[body][head]acrossfade=d=10:c1=qsin:c2=qsin,volume=-4.5dB[o]" -map "[o]" -c:a libopus -b:a 112k -map_metadata -1 package/contents/assets/sons/ruido-branco.opus
-  ```
-- **Motor em `audio.js` (`noise*`):** dois elementos `Audio` se revezam; 4 s antes do fim do arquivo o próximo começa do zero com curva seno/cosseno (`setValueCurveAtTime`), então o ruído dura o foco inteiro (25, 50 ou 52 min) sem corte. Não usar `el.loop = true` (o Chromium pode deixar um micro-silêncio audível na emenda). O ruído vai para `ctx.destination` num ganho próprio (`noise.out`), **fora** do `master`/EQ/analisador: não muda o volume da música, não move o visualizador e não dispara a luz reativa. Volume com curva perceptiva `v^1.6`.
-- **Caminho relativo:** `NOISE_SRC = "../../assets/sons/ruido-branco.opus"` resolve a partir de `ui/audio/audio.html`; a CSP (`media-src file:`) já permite.
+- **Quando soa:** `DesktopLayer.pomoNoiseActive = PomodoroWhiteNoise && pomoRunning && pomoPhase === "focus" && !isPreview`, enviado em `sendSettings()` como `noiseActive`/`noiseVolume`. As funções do Pomodoro já chamam `sendSettings()`: entra com fade de 2,5 s, sai com 1,2 s, silencia em pausas/intervalos. Estado declarativo; não adicione chamadas imperativas.
+- **O som (sintetizado, não gravado):** `tools/gerar_ruido.py` (numpy + ffmpeg, semente fixa) gera 4 min estéreo 48 kHz por IFFT circular, então o loop é matematicamente perfeito. Espectro por oitava: plano abaixo de 200 Hz com passa-altas em 35 Hz; **−6 dB/oitava de 200 Hz a 10 kHz** (entre a curva de mascaramento de fala de escritório, −5, e a preferida em laboratório, −7); queda extra acima de 10 kHz. Resultado: estacionário (desvio de 0,38 dB/s), sem tons, L/R descorrelacionados, −20 LUFS, pico −5 dBFS, Opus 112 kbps (~3 MB). Tecnicamente é um ruído "marrom-rosado", não branco puro: branco puro é áspero/chiado e cansa; o nome "Ruído branco" fica na UI por ser o termo que o dono usa.
+- **Por que trocou o MP3 baixado** (`themediaguy-soft-soothing-deep-white-noise-378857.mp3`): análise espectral mostrou −11,6 dB/oitava de densidade (mais escuro que ruído marrom), muita energia de subgrave 30–60 Hz (pressão/ronco em fones, some em alto-falantes de notebook) e a faixa da fala (1–4 kHz) 4–7 dB mais fraca que o ideal, ou seja, mascara mal conversas. Era bom em estabilidade e sem tons, mas tinha só 5 min e precisava de emenda artificial. Para regerar/ajustar: `python3 tools/gerar_ruido.py`.
+- **Volume de referência:** pesquisas de mascaramento sugerem ~40–48 dBA no ouvido (≈45 dB foi o melhor nível num estudo com 40 adultos; acima de ~48 dBA aumentam queixas). O padrão 40% foi pensado para ficar nessa faixa com volume de sistema comum; acima disso cansa sem ganho.
+- **Motor em `audio.js` (`noise*`):** dois elementos `Audio` se revezam com curva seno/cosseno 4 s antes do fim (não use `el.loop = true`: o Chromium pode deixar micro-silêncio). Saída por ganho próprio (`noise.out`) direto em `ctx.destination`, **fora** do master/EQ/analisador (não altera volume da música, visualizador nem luz reativa). Volume com curva perceptiva `v^1.6`. `NOISE_SRC = "../../assets/sons/ruido-branco.opus"` (relativo a `ui/audio/audio.html`; CSP `media-src file:` já permite).
 
 ---
 
@@ -206,7 +204,8 @@ git add -A && git commit -m "feat/fix: descrição clara em pt-BR" && git push o
 ## 6. Histórico Recente e Limitações Conhecidas
 
 ### Commits recentes em `main`
-- *(este commit)*: Ruído branco opcional durante o foco do Pomodoro (loop sem emenda, volume próprio, cartão ampliado, grupo "Som de fundo" nos Ajustes).
+- *(este commit)*: Ruído de foco sintetizado (`tools/gerar_ruido.py`, −6 dB/oitava, loop perfeito) e controle minimalista: só um ícone no cabeçalho com mini-volume ao passar o mouse.
+- `f4e73e0`: Ruído branco opcional durante o foco do Pomodoro (motor em `audio.js`, chaves `PomodoroWhiteNoise`/`PomodoroNoiseVolume`, grupo "Som de fundo" nos Ajustes).
 - `44d3cc9`: Coração vermelho preenchido nos favoritos (`heart-filled.svg`/`heart-outline.svg`), toggle sem reescrever áudio (`favorites.json`) e preservação de `LUFS`.
 - `a71bcc6`: Precisão de sincronia palavra a palavra (LRCLIB `lyricsfile` + `_words_are_sane`, relógio `audio.js` `200ms`/`latency`, auto-offset via `ffmpeg silencedetect`, ataque vocal imediato e barra `± Sinc`).
 - `1983c25`: Refatoração do Pomodoro (tema vermelho, frases contextuais, sons start/end, D-Bus DND em `foco.py`, painel em 3 categorias / 8 seções e visão dedicada de letras).

@@ -1848,6 +1848,8 @@ Movable {
                 // indicador compacto quando o Modo Foco está ativo
                 Rectangle {
                     visible: pw.host.focusMode
+                    opacity: noisePill.open ? 0 : 1
+                    Behavior on opacity { NumberAnimation { duration: 140 } }
                     Layout.preferredWidth: focusTagRow.implicitWidth + 12
                     Layout.preferredHeight: 22
                     radius: 11
@@ -1888,6 +1890,130 @@ Movable {
                         text: pw.cfg.FocusDoNotDisturb !== false ? "Modo Foco e Não Perturbe ativos" : "Modo Foco ativo"
                         hint: "Notificações e distrações visuais reduzidas"
                     }
+                }
+                // ruído branco: só um ícone; clique liga/desliga, com ele ligado o volume abre ao passar o mouse
+                // o slot ocupa só 28 px no layout; o controle aberto cresce para a esquerda por cima do selo DND
+                Item {
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    z: 5
+                Rectangle {
+                    id: noisePill
+                    readonly property bool on: !!pw.cfg.PomodoroWhiteNoise
+                    readonly property int vol: Number(pw.cfg.PomodoroNoiseVolume) || 40
+                    readonly property bool open: on && (noiseHover.hovered || noiseDrag.pressed || noiseLinger.running)
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: open ? 96 : 28
+                    height: 28
+                    radius: 14
+                    clip: true
+                    color: open ? Qt.rgba(0.30, 0.06, 0.06, 0.96)
+                         : (noiseIconArea.containsMouse ? Qt.rgba(1, 0.80, 0.82, 0.14) : (on ? Qt.rgba(1, 0.80, 0.82, 0.12) : "transparent"))
+                    border.width: (on || noiseIconArea.containsMouse) ? 1 : 0
+                    border.color: Qt.rgba(1, 0.85, 0.85, on ? 0.40 : 0.28)
+                    Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: 140 } }
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: pw.host.togglePomoNoise()
+                    Keys.onSpacePressed: pw.host.togglePomoNoise()
+                    Keys.onLeftPressed: pw.host.wallpaper.setConfig("PomodoroNoiseVolume", Math.max(5, vol - 5))
+                    Keys.onRightPressed: pw.host.wallpaper.setConfig("PomodoroNoiseVolume", Math.min(100, vol + 5))
+
+                    HoverHandler { id: noiseHover }
+                    Timer { id: noiseLinger; interval: 700 }
+                    Connections {
+                        target: noiseHover
+                        function onHoveredChanged() { if (!noiseHover.hovered && noisePill.on) noiseLinger.restart(); }
+                    }
+                    WheelHandler {
+                        enabled: noisePill.on && !pw.host.editMode
+                        onWheel: event => {
+                            const step = event.angleDelta.y > 0 ? 5 : -5;
+                            pw.host.wallpaper.setConfig("PomodoroNoiseVolume", Math.max(5, Math.min(100, noisePill.vol + step)));
+                        }
+                    }
+
+                    // mini-volume (aparece à esquerda do ícone)
+                    Item {
+                        id: noiseSlider
+                        anchors.left: parent.left
+                        anchors.leftMargin: 12
+                        anchors.right: noiseIcon.left
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 16
+                        opacity: noisePill.open ? 1 : 0
+                        visible: opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 140 } }
+                        Rectangle {
+                            id: noiseTrack
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width
+                            height: 3
+                            radius: 1.5
+                            color: Qt.rgba(1, 0.88, 0.88, 0.22)
+                            Rectangle {
+                                width: parent.width * noisePill.vol / 100
+                                height: parent.height
+                                radius: parent.radius
+                                color: "#FFFFFF"
+                            }
+                        }
+                        Rectangle {
+                            x: noiseTrack.width * noisePill.vol / 100 - width / 2
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 10; height: 10; radius: 5
+                            color: "#FFFFFF"
+                            scale: noiseDrag.pressed ? 1.2 : 1
+                            Behavior on scale { NumberAnimation { duration: 120 } }
+                        }
+                        MouseArea {
+                            id: noiseDrag
+                            anchors.fill: parent
+                            anchors.margins: -6
+                            preventStealing: true
+                            enabled: noisePill.open && !pw.host.editMode
+                            cursorShape: Qt.PointingHandCursor
+                            function setAt(x) {
+                                const v = Math.round(Math.max(5, Math.min(100, (x - 6) / noiseTrack.width * 100)) / 5) * 5;
+                                if (v !== noisePill.vol)
+                                    pw.host.wallpaper.setConfig("PomodoroNoiseVolume", v);
+                            }
+                            onPressed: mouse => setAt(mouse.x)
+                            onPositionChanged: mouse => { if (pressed) setAt(mouse.x); }
+                        }
+                    }
+
+                    Kirigami.Icon {
+                        id: noiseIcon
+                        anchors.right: parent.right
+                        anchors.rightMargin: 7
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 14; height: 14
+                        source: Qt.resolvedUrl("../assets/icons/white-noise.svg")
+                        color: noisePill.on ? "#FFFFFF" : (noiseIconArea.containsMouse ? pw.t.ink : "#FFCDD2")
+                        opacity: noisePill.on ? 1 : 0.75
+                        isMask: true
+                    }
+                    MouseArea {
+                        id: noiseIconArea
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 28
+                        hoverEnabled: true
+                        enabled: !pw.host.editMode
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pw.host.togglePomoNoise()
+                    }
+                    Tip {
+                        below: true
+                        show: noiseIconArea.containsMouse && !noiseIconArea.pressed
+                        text: noisePill.on ? `Ruído branco · ${noisePill.vol}%` : "Ruído branco"
+                        hint: noisePill.on ? "Clique para desligar · role para ajustar o volume" : "Clique para ligar · toca só durante o foco"
+                    }
+                }
                 }
                 IconButton {
                     icon: "configure-symbolic"
@@ -2015,137 +2141,6 @@ Movable {
                     tooltip: pw.host.focusMode ? "Sair do modo foco" : "Modo foco"
                     hint: "Escurece a tela e silencia notificações"
                     onClicked: pw.host.toggleFocus()
-                }
-            }
-
-            // ruído branco de fundo: botão liga/desliga + volume (só soa enquanto o foco corre)
-            Rectangle {
-                id: noiseBar
-                readonly property bool on: !!pw.cfg.PomodoroWhiteNoise
-                readonly property int vol: Number(pw.cfg.PomodoroNoiseVolume) || 40
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                Layout.preferredHeight: 40
-                radius: 20
-                color: Qt.rgba(0, 0, 0, on ? 0.22 : 0.14)
-                border.width: 1
-                border.color: Qt.rgba(1, 0.85, 0.85, on ? 0.32 : 0.16)
-                Behavior on color { ColorAnimation { duration: 160 } }
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 6
-                    anchors.rightMargin: 14
-                    spacing: 10
-
-                    Rectangle {
-                        id: noiseBtn
-                        Layout.preferredWidth: noiseBtnRow.implicitWidth + 22
-                        Layout.preferredHeight: 28
-                        radius: 14
-                        activeFocusOnTab: true
-                        color: noiseBtnArea.pressed ? "#C62828"
-                             : (noiseBar.on ? (noiseBtnArea.containsMouse ? "#EF5350" : "#E53935")
-                                            : (noiseBtnArea.containsMouse ? Qt.rgba(1, 0.85, 0.85, 0.14) : "transparent"))
-                        border.width: noiseBtn.activeFocus ? 1.5 : (noiseBar.on ? 0 : 1)
-                        border.color: noiseBtn.activeFocus ? "#FFFFFF" : Qt.rgba(1, 0.85, 0.85, 0.30)
-                        Behavior on color { ColorAnimation { duration: 140 } }
-                        Keys.onReturnPressed: pw.host.togglePomoNoise()
-                        Keys.onSpacePressed: pw.host.togglePomoNoise()
-                        Row {
-                            id: noiseBtnRow
-                            anchors.centerIn: parent
-                            spacing: 6
-                            Kirigami.Icon {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 14; height: 14
-                                source: Qt.resolvedUrl("../assets/icons/white-noise.svg")
-                                color: noiseBar.on ? "#FFFFFF" : "#FFCDD2"
-                                isMask: true
-                            }
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: "Ruído branco"
-                                color: noiseBar.on ? "#FFFFFF" : Qt.rgba(1, 0.92, 0.92, 0.85)
-                                font.family: pw.t.font
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
-                            }
-                        }
-                        MouseArea {
-                            id: noiseBtnArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: !pw.host.editMode
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: pw.host.togglePomoNoise()
-                        }
-                        Tip {
-                            show: noiseBtnArea.containsMouse && !noiseBtnArea.pressed
-                            text: noiseBar.on ? "Desligar ruído branco" : "Ligar ruído branco"
-                            hint: "Som contínuo de fundo, só durante o foco"
-                        }
-                    }
-
-                    // volume do ruído
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 22
-                        opacity: noiseBar.on ? 1 : 0.4
-                        Behavior on opacity { NumberAnimation { duration: 160 } }
-                        Rectangle {
-                            id: noiseTrack
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width
-                            height: noiseDrag.pressed || noiseDrag.containsMouse ? 6 : 4
-                            radius: height / 2
-                            color: Qt.rgba(1, 0.88, 0.88, 0.18)
-                            Behavior on height { NumberAnimation { duration: 120 } }
-                            Rectangle {
-                                width: Math.max(parent.height, parent.width * noiseBar.vol / 100)
-                                height: parent.height
-                                radius: parent.radius
-                                color: "#FF6B6B"
-                            }
-                        }
-                        Rectangle {
-                            x: noiseTrack.width * noiseBar.vol / 100 - width / 2
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 14; height: 14
-                            radius: 7
-                            color: "#FFFFFF"
-                            border.width: 3
-                            border.color: "#E53935"
-                            scale: noiseDrag.pressed ? 1.15 : 1
-                            Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
-                        }
-                        MouseArea {
-                            id: noiseDrag
-                            anchors.fill: parent
-                            anchors.margins: -6
-                            hoverEnabled: true
-                            preventStealing: true
-                            enabled: !pw.host.editMode
-                            cursorShape: Qt.PointingHandCursor
-                            function setAt(x) {
-                                const v = Math.round(Math.max(5, Math.min(100, (x - 6) / noiseTrack.width * 100)));
-                                if (v !== noiseBar.vol)
-                                    pw.host.wallpaper.setConfig("PomodoroNoiseVolume", v);
-                            }
-                            onPressed: mouse => setAt(mouse.x)
-                            onPositionChanged: mouse => { if (pressed) setAt(mouse.x); }
-                        }
-                    }
-                    Text {
-                        Layout.preferredWidth: 34
-                        horizontalAlignment: Text.AlignRight
-                        text: noiseBar.vol + "%"
-                        color: noiseBar.on ? "#FFFFFF" : Qt.rgba(1, 0.92, 0.92, 0.55)
-                        font.family: pw.t.font
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                        font.features: { "tnum": 1 }
-                    }
                 }
             }
         }
