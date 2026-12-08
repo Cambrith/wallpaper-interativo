@@ -165,6 +165,114 @@ class TestOrganizar(unittest.TestCase):
         res2 = organizar.fetch_official_lyrics("Linkin Park", "In The End", "Hybrid Theory", 216.0, get_fn=fake_search_ranked)
         self.assertEqual(res2, valid_lrc)
 
+    def test_lyricsfile_elrc_conversion_collapsed_validation_priority_and_silence_offset(self):
+        sample_yaml = """version: '1.0'
+metadata:
+  title: Test Track
+  artist: Tester
+lines:
+- text: 'One thing, I don''t know'
+  start_ms: 19440
+  end_ms: 21260
+  words:
+  - text: 'One '
+    start_ms: 19440
+  - text: 'thing, '
+    start_ms: 19510
+  - text: 'I '
+    start_ms: 20280
+  - text: 'don''t '
+    start_ms: 20500
+  - text: know
+    start_ms: 20850
+- text: Collapsed chorus line here now
+  start_ms: 22000
+  end_ms: 24800
+  words:
+  - text: 'Collapsed '
+    start_ms: 22000
+  - text: 'chorus '
+    start_ms: 24610
+  - text: 'line '
+    start_ms: 24625
+  - text: 'here '
+    start_ms: 24640
+  - text: now
+    start_ms: 24655
+- text: Third valid line today
+  start_ms: 25500
+  end_ms: 27400
+  words:
+  - text: 'Third '
+    start_ms: 25500
+  - text: 'valid '
+    start_ms: 25850
+  - text: 'line '
+    start_ms: 26300
+  - text: today
+    start_ms: 26800
+- text: Fourth valid line ends
+  start_ms: 28000
+  end_ms: 29900
+  words:
+  - text: 'Fourth '
+    start_ms: 28000
+  - text: 'valid '
+    start_ms: 28450
+  - text: 'line '
+    start_ms: 28900
+  - text: ends
+    start_ms: 29400
+"""
+        parsed = organizar._parse_lrclib_lyricsfile(sample_yaml)
+        self.assertEqual(len(parsed), 4)
+        self.assertEqual(parsed[0]["text"], "One thing, I don't know")
+        self.assertEqual(parsed[0]["words"][3]["text"], "don't")
+
+        self.assertTrue(organizar._words_are_sane(parsed[0]["words"], 19440, 21260))
+        self.assertFalse(organizar._words_are_sane(parsed[1]["words"], 22000, 24800))
+
+        elrc = organizar._lyricsfile_to_elrc(parsed)
+        elrc_lines = elrc.splitlines()
+        self.assertEqual(len(elrc_lines), 4)
+        self.assertIn("<00:20.500>don't <00:20.850>know<00:21.260>", elrc_lines[0])
+        # Linha colapsada cai para LRC por linha sem tags quebradas de palavra
+        self.assertEqual(elrc_lines[1], "[00:22.000] Collapsed chorus line here now")
+        self.assertIn("<00:29.900>", elrc_lines[3])
+
+        # Prioriza candidato com hasWordSync + lyricsfile no /api/search mesmo se /api/get trouxe só por linha
+        plain_lrc = "[00:19.44]One thing\n[00:22.00]Second\n[00:25.50]Third\n[00:28.00]Fourth"
+
+        def fake_prefer_ws(url):
+            if "/api/get?" in url:
+                return {
+                    "artistName": "Tester", "trackName": "Test Track", "albumName": "Album",
+                    "duration": 180, "hasWordSync": False, "syncedLyrics": plain_lrc,
+                }
+            return [
+                {
+                    "artistName": "Tester", "trackName": "Test Track", "albumName": "Album",
+                    "duration": 180, "hasWordSync": True, "syncedLyrics": plain_lrc, "lyricsfile": sample_yaml,
+                }
+            ]
+
+        got_lrc, cand_dur, has_ws = organizar.fetch_official_lyrics(
+            "Tester", "Test Track", "Album", 180.0, get_fn=fake_prefer_ws, return_meta=True
+        )
+        self.assertTrue(has_ws)
+        self.assertEqual(cand_dur, 180.0)
+        self.assertIn("<00:20.500>don't", got_lrc)
+
+        # Auto-offset de silêncio inicial (caso clipe mais longo vs versão de estúdio)
+        shifted = organizar._apply_leading_silence_offset(got_lrc, 0.964, local_dur=182.2, cand_dur=180.0)
+        self.assertTrue(shifted.startswith("[offset:-964]\n"))
+        # Não aplica duas vezes se já existe [offset:]
+        self.assertEqual(organizar._apply_leading_silence_offset(shifted, 0.964, local_dur=182.2, cand_dur=180.0), shifted)
+        # Também aplica quando primeira letra aparece antes do fim do silêncio (caso Duality)
+        early = "[00:00.37]First line\n[00:06.11]Second\n[00:11.97]Third"
+        shifted_early = organizar._apply_leading_silence_offset(early, 1.15, local_dur=214.6, cand_dur=215.0)
+        self.assertTrue(shifted_early.startswith("[offset:-1150]\n"))
+
 
 class TestSistema(unittest.TestCase):
     def test_stats_schema_and_bounds(self):
@@ -1101,6 +1209,8 @@ sandbox.wp.setSettings({ volume: 0.6, shuffle: false, repeatCount: 0, autoplay: 
 sandbox.wp.setPlaylist(tracks, { startPlaying: true });
 let st = JSON.parse(doc.title);
 if (!st.playing) throw new Error("Esperava playing=true apos startPlaying");
+if (typeof st.sentAt !== "number" || st.sentAt <= 0) throw new Error("Esperava sentAt valido no estado");
+if (typeof st.latency !== "number" || st.latency < 0) throw new Error("Esperava latency nao-negativa no estado");
 const beforeUrl = st.url;
 
 sandbox.wp.command("seek", 0.25);

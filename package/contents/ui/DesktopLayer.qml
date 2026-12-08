@@ -851,7 +851,9 @@ Item {
                 return;
             }
             if (r.encontrada) {
-                layer.lyricsStatus = "Letra oficial atualizada (LRCLIB)";
+                layer.lyricsStatus = r.palavra_a_palavra
+                    ? "Letra palavra por palavra atualizada (LRCLIB)"
+                    : "Letra oficial atualizada (LRCLIB)";
                 delete layer.metaCache[t.url];
                 layer.readMeta(t.url);
             } else {
@@ -870,6 +872,33 @@ Item {
                 if (r && r.letras > 0) { metaCache = {}; readMeta(music.url); }
             });
         }
+    }
+
+    function countSyllables(word) {
+        const clean = String(word || "").toLowerCase().replace(/[^a-záéíóúâêîôûãõàç]/g, "");
+        if (!clean)
+            return 1;
+        const m = clean.match(/[aeiouyáéíóúâêîôûãõà]+/g);
+        let c = m ? m.length : 1;
+        if (clean.length > 3 && clean.endsWith("e") && !/[aeiouy]e$/.test(clean) && !/(?:le|ce|ge)$/.test(clean))
+            c = Math.max(1, c - 1);
+        return Math.max(1, c);
+    }
+
+    function estimateLineDuration(text) {
+        const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+        if (!words.length)
+            return 1.2;
+        let total = 0.25;
+        for (let i = 0; i < words.length; i++) {
+            const w = words[i];
+            total += countSyllables(w) * 0.24 + 0.06;
+            if (/[,;:—–]$/.test(w))
+                total += 0.22;
+            else if (/[.!?]$/.test(w))
+                total += 0.30;
+        }
+        return Math.max(0.85, Math.min(8.5, total));
     }
 
     function parseLrc(text) {
@@ -899,6 +928,7 @@ Item {
             const isBreak = cleanText === "" || low === "♪" || low === "..." || low === "instrumental" || low === "[instrumental]";
 
             let parsedWords = null;
+            let explicitEnd = null;
             if (hasWordTags && !isBreak) {
                 wordRe.lastIndex = 0;
                 const matches = [];
@@ -913,6 +943,8 @@ Item {
                         const wTxt = bodyRaw.slice(startPos, endPos).replace(/\s+/g, " ").trim();
                         if (wTxt !== "")
                             parsedWords.push({ t: Math.max(0, matches[k].t - offsetSec), text: wTxt });
+                        else if (k === matches.length - 1)
+                            explicitEnd = Math.max(0, matches[k].t - offsetSec);
                     }
                     if (!parsedWords.length)
                         parsedWords = null;
@@ -925,29 +957,43 @@ Item {
                     t: adj,
                     text: isBreak ? "" : cleanText,
                     isBreak: isBreak,
-                    words: parsedWords && stamps.length === 1 ? parsedWords : null
+                    words: parsedWords && stamps.length === 1 ? parsedWords : null,
+                    explicitEnd: explicitEnd !== null && stamps.length === 1 ? explicitEnd : null
                 });
             }
         }
 
         rawEntries.sort((a, b) => a.t - b.t);
 
-        // calcula fim natural de cada frase e preserva pausas instrumentais
+        // calcula fim vocal real (vocalEnd) e janela de exibição (endT) preservando pausas instrumentais
         const sung = [];
         for (let i = 0; i < rawEntries.length; i++) {
             const cur = rawEntries[i];
             if (cur.isBreak)
                 continue;
             const next = (i + 1 < rawEntries.length) ? rawEntries[i + 1] : null;
+            let vocalEnd;
             let endT;
-            if (!next) {
-                endT = cur.t + Math.max(3.5, Math.min(9.0, cur.text.length * 0.09));
-            } else if (next.isBreak) {
-                endT = Math.max(cur.t + 0.6, next.t);
+            if (cur.explicitEnd !== null) {
+                vocalEnd = Math.max(cur.t + 0.25, cur.explicitEnd);
+                if (!next)
+                    endT = vocalEnd + 0.6;
+                else if (next.isBreak)
+                    endT = Math.min(next.t, vocalEnd + 0.4);
+                else if ((next.t - vocalEnd) > 2.2)
+                    endT = vocalEnd + 0.45;
+                else
+                    endT = Math.max(vocalEnd, next.t);
             } else {
-                const gap = next.t - cur.t;
-                if (gap > 8.5)
-                    endT = cur.t + Math.min(gap - 2.0, Math.max(3.2, Math.min(8.0, cur.text.length * 0.085)));
+                const estDur = estimateLineDuration(cur.text);
+                const maxVocal = next ? Math.max(cur.t + 0.45, next.t - 0.06) : (cur.t + estDur);
+                vocalEnd = Math.min(maxVocal, cur.t + estDur);
+                if (!next)
+                    endT = vocalEnd + 0.8;
+                else if (next.isBreak)
+                    endT = Math.min(next.t, vocalEnd + 0.55);
+                else if ((next.t - vocalEnd) > 3.0)
+                    endT = vocalEnd + 0.55;
                 else
                     endT = Math.max(cur.t + 0.6, next.t);
             }
@@ -957,12 +1003,12 @@ Item {
                 const outW = [];
                 for (let w = 0; w < words.length; w++) {
                     const wt = words[w].t;
-                    const wEnd = (w + 1 < words.length) ? Math.max(wt + 0.08, words[w + 1].t) : Math.max(wt + 0.25, endT);
+                    const wEnd = (w + 1 < words.length) ? Math.max(wt + 0.08, words[w + 1].t) : Math.max(wt + 0.12, vocalEnd);
                     outW.push({ t: wt, end: wEnd, text: words[w].text });
                 }
                 words = outW;
             }
-            sung.push({ t: cur.t, end: endT, text: cur.text, words: words });
+            sung.push({ t: cur.t, end: endT, vocalEnd: vocalEnd, text: cur.text, words: words });
         }
         return sung;
     }
@@ -1299,6 +1345,7 @@ Item {
         property string coverColor: ""
         property var lyrics: []
         property var tags: ({})
+        property real audioLatency: 0
         property real posStamp: 0
         onPosChanged: posStamp = Date.now()
         readonly property var info: {

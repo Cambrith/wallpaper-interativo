@@ -118,21 +118,38 @@ Movable {
     readonly property color pomoPressed: "#C62828"
     readonly property color accent: isPomodoro ? pomoPrimary : musicAccent
 
-    // letra sincronizada: timeline ao vivo com aproximação, pausas instrumentais e preenchimento palavra por palavra
+    // letra sincronizada: relógio de áudio compensado, palavra real e ataque vocal imediato
     readonly property bool showLyrics: cfg.ShowLyrics && music.lyrics.length > 0 && !compact
     property real livePos: 0
     readonly property real liveFrac: music.dur > 0 ? Math.max(0, Math.min(1, livePos / music.dur)) : 0
     property bool showRemaining: false
+    function computeLivePos() {
+        if (!pw.music.playing)
+            return Math.max(0, pw.music.pos);
+        const dt = pw.music.posStamp > 0 ? Math.max(0, Math.min(1.5, (Date.now() - pw.music.posStamp) / 1000)) : 0;
+        return Math.max(0, pw.music.pos + dt - (pw.music.audioLatency || 0));
+    }
     Connections {
         target: pw.music
-        function onPosChanged() { pw.livePos = pw.music.pos; }
+        function onPosChanged() {
+            const est = pw.computeLivePos();
+            if (pw.music.playing && est < pw.livePos && (pw.livePos - est) < 0.14)
+                return;
+            pw.livePos = est;
+        }
+        function onPlayingChanged() { pw.livePos = pw.computeLivePos(); }
         function onUrlChanged() { pw.livePos = 0; }
     }
     Timer {
-        interval: (pw.cardMode === "lyrics" && pw.cfg.LyricsKaraoke !== false) ? 60 : 200
+        interval: (pw.cardMode === "lyrics" && pw.cfg.LyricsKaraoke !== false) ? 33 : 200
         repeat: true
         running: pw.music.playing && pw.visible && (pw.cardMode === "music" || pw.cardMode === "lyrics") && pw.host.wallpaper.desktopVisible
-        onTriggered: pw.livePos = pw.music.pos + (Date.now() - pw.music.posStamp) / 1000
+        onTriggered: {
+            const est = pw.computeLivePos();
+            if (est < pw.livePos && (pw.livePos - est) < 0.12)
+                return;
+            pw.livePos = est;
+        }
     }
     function escHtml(s) {
         return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -146,53 +163,68 @@ Movable {
         const bl = Math.round((a & 255) + ((b & 255) - (a & 255)) * u);
         return "#" + ((1 << 24) + (r << 16) + (g << 8) + bl).toString(16).slice(1);
     }
-    function buildKaraokeHtml(line, fillFrac, karaokeOn) {
+    function buildKaraokeHtml(line, karaokeOn, pos) {
         if (!line || !line.text)
             return "";
         if (!karaokeOn)
             return `<span style="color:#eef3fb">${escHtml(line.text)}</span>`;
-        if (fillFrac <= 0.001)
+        const effPos = pos + 0.04;
+        if (effPos <= line.t - 0.01)
             return `<span style="color:#7d8ca6">${escHtml(line.text)}</span>`;
-        if (fillFrac >= 0.995)
-            return `<span style="color:#ffffff">${escHtml(line.text)}</span>`;
 
-        const words = line.words && line.words.length > 0
+        const words = (line.words && line.words.length > 0)
             ? line.words
             : line.text.split(" ").filter(Boolean).map(w => ({ text: w }));
         if (!words.length)
             return `<span style="color:#ffffff">${escHtml(line.text)}</span>`;
 
-        const pos = livePos + pw.host.currentLyricOffset;
-        let out = [];
+        const out = [];
         if (line.words && line.words.length > 0) {
             for (let i = 0; i < words.length; i++) {
                 const w = words[i];
-                const wp = pos <= w.t ? 0 : (pos >= w.end ? 1 : (pos - w.t) / Math.max(0.05, w.end - w.t));
-                if (wp >= 1) {
-                    out.push(`<span style="color:#ffffff">${escHtml(w.text)}</span>`);
-                } else if (wp <= 0) {
+                if (effPos < w.t) {
                     out.push(`<span style="color:#7d8ca6">${escHtml(w.text)}</span>`);
                 } else {
-                    const eased = 1 - Math.pow(1 - wp, 2);
-                    out.push(`<span style="color:${lerpColorHex("#7d8ca6", "#ffffff", eased)}">${escHtml(w.text)}</span>`);
+                    const attack = Math.min(0.14, Math.max(0.05, (w.end - w.t) * 0.42));
+                    const wp = Math.min(1, (effPos - w.t) / attack);
+                    if (wp >= 0.99) {
+                        out.push(`<span style="color:#ffffff">${escHtml(w.text)}</span>`);
+                    } else {
+                        const eased = 1 - Math.pow(1 - wp, 2);
+                        out.push(`<span style="color:${lerpColorHex("#7d8ca6", "#ffffff", eased)}">${escHtml(w.text)}</span>`);
+                    }
                 }
             }
         } else {
+            const vocalEnd = Math.max(line.t + 0.45, line.vocalEnd || line.end);
+            const span = Math.max(0.3, vocalEnd - line.t);
             let totalW = 0;
-            const weights = words.map(w => { const wt = w.text.length + 1.5; totalW += wt; return wt; });
-            const target = fillFrac * totalW;
+            const weights = words.map(w => {
+                let wt = pw.host.countSyllables(w.text);
+                if (/[,;:—–]$/.test(w.text))
+                    wt += 1.1;
+                else if (/[.!?]$/.test(w.text))
+                    wt += 1.5;
+                totalW += wt;
+                return wt;
+            });
             let acc = 0;
             for (let i = 0; i < words.length; i++) {
                 const wt = weights[i];
                 const txt = words[i].text;
-                if (target >= acc + wt) {
-                    out.push(`<span style="color:#ffffff">${escHtml(txt)}</span>`);
-                } else if (target <= acc) {
+                const wStart = line.t + (acc / totalW) * span;
+                const wDur = (wt / totalW) * span;
+                if (effPos < wStart) {
                     out.push(`<span style="color:#7d8ca6">${escHtml(txt)}</span>`);
                 } else {
-                    const wp = (target - acc) / wt;
-                    const eased = 1 - Math.pow(1 - wp, 2);
-                    out.push(`<span style="color:${lerpColorHex("#7d8ca6", "#ffffff", eased)}">${escHtml(txt)}</span>`);
+                    const attack = Math.min(0.14, Math.max(0.05, wDur * 0.42));
+                    const wp = Math.min(1, (effPos - wStart) / attack);
+                    if (wp >= 0.99) {
+                        out.push(`<span style="color:#ffffff">${escHtml(txt)}</span>`);
+                    } else {
+                        const eased = 1 - Math.pow(1 - wp, 2);
+                        out.push(`<span style="color:${lerpColorHex("#7d8ca6", "#ffffff", eased)}">${escHtml(txt)}</span>`);
+                    }
                 }
                 acc += wt;
             }
@@ -212,8 +244,6 @@ Movable {
 
         if (cur >= 0 && pos <= L[cur].end) {
             const line = L[cur];
-            const dur = Math.max(0.4, line.end - line.t);
-            const fill = Math.max(0, Math.min(1, (pos - line.t) / dur));
             const prevTxt = (cur > 0 && (line.t - L[cur - 1].end) <= 3.5) ? L[cur - 1].text : "";
             let nextTxt = "";
             let nextAlpha = 0;
@@ -229,7 +259,7 @@ Movable {
                 mode: "active",
                 prevText: prevTxt,
                 text: line.text,
-                html: buildKaraokeHtml(line, fill, karaokeOn),
+                html: buildKaraokeHtml(line, karaokeOn, pos),
                 nextText: nextTxt,
                 nextAlpha: nextAlpha,
                 approach: 1.0
@@ -246,7 +276,7 @@ Movable {
                     mode: "approach",
                     prevText: prevTxt,
                     text: upcoming.text,
-                    html: buildKaraokeHtml(upcoming, 0, karaokeOn),
+                    html: buildKaraokeHtml(upcoming, karaokeOn, upcoming.t - 1),
                     nextText: "",
                     nextAlpha: 0,
                     approach: app
@@ -835,11 +865,15 @@ Movable {
                         try {
                             const s = JSON.parse(title);
                             const m = pw.music;
+                            const nowMs = Date.now();
+                            const sentAt = (typeof s.sentAt === "number" && s.sentAt > 0 && Math.abs(nowMs - s.sentAt) < 2000) ? s.sentAt : nowMs;
+                            m.audioLatency = (typeof s.latency === "number" && s.latency >= 0 && s.latency <= 0.35) ? s.latency : 0;
                             m.playing = !!s.playing;
                             m.index = s.index ?? -1;
                             m.url = s.url || "";
                             m.name = s.name || "";
                             m.pos = s.pos || 0;
+                            m.posStamp = sentAt;
                             m.dur = s.dur || 0;
                             if (typeof s.bass === "number")
                                 m.bass = s.bass;
@@ -1086,6 +1120,7 @@ Movable {
                             return;
                         pw.music.command("seek", frac);
                         pw.livePos = frac * pw.music.dur;
+                        pw.music.posStamp = Date.now();
                         pw.music.command("preview", null);
                         dragging = false;
                     }
@@ -2119,6 +2154,7 @@ Movable {
         // ================= MODO LETRA DA MÚSICA (dedicado) =================
         ColumnLayout {
             id: lyricsCol
+            property bool showSyncBar: false
             readonly property bool isActive: pw.cardMode === "lyrics" && !pw.compact
             opacity: isActive ? 1 : 0
             scale: isActive ? 1.0 : 0.965
@@ -2151,19 +2187,43 @@ Movable {
                     font.weight: Font.DemiBold
                 }
                 Rectangle {
-                    visible: Math.abs(pw.host.currentLyricOffset) >= 0.05
-                    Layout.preferredWidth: offBadgeTxt.implicitWidth + 12
-                    Layout.preferredHeight: 20
-                    radius: 10
-                    color: Qt.rgba(1, 1, 1, 0.08)
+                    id: syncChip
+                    visible: pw.hasTrack && pw.music.lyrics.length > 0
+                    readonly property bool hasOffset: Math.abs(pw.host.currentLyricOffset) >= 0.05
+                    Layout.preferredWidth: offBadgeTxt.implicitWidth + 14
+                    Layout.preferredHeight: 22
+                    radius: 11
+                    color: lyricsCol.showSyncBar
+                         ? Qt.rgba(pw.musicAccent.r, pw.musicAccent.g, pw.musicAccent.b, 0.22)
+                         : (syncChipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08))
+                    border.width: (lyricsCol.showSyncBar || syncChip.hasOffset) ? 1 : 0
+                    border.color: Qt.rgba(pw.musicAccent.r, pw.musicAccent.g, pw.musicAccent.b, lyricsCol.showSyncBar ? 0.55 : 0.35)
+                    Behavior on color { ColorAnimation { duration: 120 } }
                     Text {
                         id: offBadgeTxt
                         anchors.centerIn: parent
-                        text: (pw.host.currentLyricOffset > 0 ? "+" : "") + pw.host.currentLyricOffset.toFixed(1) + "s"
-                        color: pw.t.inkDim
+                        text: syncChip.hasOffset
+                            ? ((pw.host.currentLyricOffset > 0 ? "+" : "") + pw.host.currentLyricOffset.toFixed(1) + "s")
+                            : "± Sinc"
+                        color: (lyricsCol.showSyncBar || syncChip.hasOffset) ? pw.musicAccent : pw.t.inkDim
                         font.family: pw.t.font
                         font.pixelSize: 10
+                        font.weight: Font.Medium
                         font.features: { "tnum": 1 }
+                    }
+                    MouseArea {
+                        id: syncChipArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !pw.host.editMode
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: lyricsCol.showSyncBar = !lyricsCol.showSyncBar
+                    }
+                    Tip {
+                        below: true
+                        show: syncChipArea.containsMouse
+                        text: "Ajustar sincronia"
+                        hint: "Calibra avanço/atraso da letra em tempo real"
                     }
                 }
                 IconButton {
@@ -2353,6 +2413,55 @@ Movable {
                     opacity: 0.38
                     font.family: pw.t.font
                     font.pixelSize: 20
+                }
+            }
+
+            // barra rápida de calibragem de sincronia em tempo real
+            RowLayout {
+                id: syncBar
+                Layout.fillWidth: true
+                visible: lyricsCol.showSyncBar && pw.hasTrack
+                spacing: 6
+                Repeater {
+                    model: [
+                        { label: "−0,5s", delta: -0.5, reset: false },
+                        { label: "−0,1s", delta: -0.1, reset: false },
+                        { label: "Zerar", delta: 0.0, reset: true },
+                        { label: "+0,1s", delta: 0.1, reset: false },
+                        { label: "+0,5s", delta: 0.5, reset: false }
+                    ]
+                    delegate: Rectangle {
+                        id: syncBtn
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 24
+                        radius: 12
+                        color: syncBtnArea.pressed ? Qt.rgba(pw.musicAccent.r, pw.musicAccent.g, pw.musicAccent.b, 0.24)
+                             : (syncBtnArea.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.07))
+                        Behavior on color { ColorAnimation { duration: 110 } }
+                        Text {
+                            anchors.centerIn: parent
+                            text: syncBtn.modelData.label
+                            color: syncBtn.modelData.reset && Math.abs(pw.host.currentLyricOffset) < 0.05 ? pw.musicAccent : pw.t.ink
+                            font.family: pw.t.font
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                            font.features: { "tnum": 1 }
+                        }
+                        MouseArea {
+                            id: syncBtnArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !pw.host.editMode
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (syncBtn.modelData.reset)
+                                    pw.host.resetLyricOffset();
+                                else
+                                    pw.host.adjustLyricOffset(syncBtn.modelData.delta);
+                            }
+                        }
+                    }
                 }
             }
 

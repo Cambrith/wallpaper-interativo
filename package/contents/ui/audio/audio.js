@@ -153,6 +153,10 @@ function publish(forceBass) {
     : 0;
   lastBassSent = outBass;
   if (forceBass) lastBassTime = performance.now();
+  const latency = ctx
+    ? ((Number.isFinite(ctx.outputLatency) ? ctx.outputLatency : 0)
+       + (Number.isFinite(ctx.baseLatency) ? ctx.baseLatency : 0))
+    : 0;
   document.title = JSON.stringify({
     ready: true,
     playing: !el.paused && !pausing,
@@ -161,6 +165,8 @@ function publish(forceBass) {
     name: c ? c.name : "",
     pos: el.currentTime || 0,
     dur: isFinite(el.duration) ? el.duration : 0,
+    sentAt: Date.now(),
+    latency: Math.round(Math.max(0, latency) * 1000) / 1000,
     bass: outBass,
     queue: state.queue.map((q) => q.url),
     repeatSetting: state.settings.repeatCount,
@@ -178,11 +184,11 @@ function maybePublishBass() {
   }
 }
 
-// posição atualizada 1x por segundo, só enquanto toca; vigia o fim da faixa para a transição
+// posição atualizada a cada 200 ms, só enquanto toca; vigia o fim da faixa para a transição
 let ticker = null, watcher = null, fadeTimer = null;
 function updateTicker() {
   const playing = !A().el.paused;
-  if (playing && !ticker) ticker = setInterval(publish, 1000);
+  if (playing && !ticker) ticker = setInterval(publish, 200);
   if (!playing && ticker) { clearInterval(ticker); ticker = null; }
   if (playing && !watcher) watcher = setInterval(watchEnd, 100);
   if (!playing && watcher) { clearInterval(watcher); watcher = null; }
@@ -611,7 +617,7 @@ for (const d of decks) {
     else if (state.repeatLeft > 0) { state.repeatLeft--; d.el.currentTime = 0; play(); publish(); }  // mais uma vez
     else advance(0.05);
   });
-  for (const ev of ["play", "pause", "loadedmetadata", "emptied", "seeked"]) {
+  for (const ev of ["play", "playing", "pause", "loadedmetadata", "emptied", "seeked"]) {
     d.el.addEventListener(ev, () => { if (d === A()) { publish(); updateTicker(); loop.wake(); } });
   }
   d.el.addEventListener("error", () => {

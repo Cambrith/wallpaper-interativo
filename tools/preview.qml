@@ -324,10 +324,19 @@ Window {
             }
             if (n === secs.length + 3) {
                 const pl = layer.children.find(c => c.keyX === "PlayerX");
-                layer.music.pos = 41.8;
+                layer.music.name = "Linkin Park - In The End";
+                layer.music.dur = 218;
+                layer.music.playing = false;
+                layer.music.lyrics = layer.parseLrc(
+                    "[offset:-964]\n" +
+                    "[00:39.610]<00:39.610>Watch <00:39.640>the <00:39.700>time <00:39.790>go <00:39.850>right <00:40.800>out <00:41.170>the <00:41.250>window<00:41.620>\n" +
+                    "[00:41.700]<00:41.700>Tryin' <00:41.810>to <00:41.890>hold <00:42.080>on, <00:42.690>d- <00:42.810>didn't <00:43.480>even <00:43.860>know<00:44.050>\n" +
+                    "[00:44.060]<00:44.060>I <00:44.070>wasted <00:44.170>it <00:44.200>all <00:44.400>just <00:44.720>to <00:44.850>watch <00:45.520>you <00:45.990>go<00:46.241>"
+                );
+                layer.music.pos = 42.15;
                 layer.music.posStamp = Date.now();
                 if (pl) {
-                    pl.livePos = 41.8;
+                    pl.livePos = 42.15;
                     pl.setCardMode("lyrics");
                 }
                 n++;

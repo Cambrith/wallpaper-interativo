@@ -374,14 +374,177 @@ def cmd_medir(folder):
     print(json.dumps({"ok": True, "medidas": done}, ensure_ascii=False))
 
 
-# ---------- letras sincronizadas oficiais (LRCLIB, com validação de duração e ranqueamento) ----------
+# ---------- letras sincronizadas oficiais (LRCLIB, word-sync e auto-offset de silêncio) ----------
 _LRC_LINE_RE = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)")
+_LRC_WORD_RE = re.compile(r"<(\d+):(\d+(?:\.\d+)?)>")
 _FEAT_RE = re.compile(r"\s*[\(\[]\s*(?:feat\.?|ft\.?|with)\s+[^\)\]]+[\)\]]", re.I)
 
 
 def _norm_lyric_meta(s):
     s = re.sub(r"[^\w\s]", " ", str(s or "").casefold())
     return " ".join(s.split())
+
+
+def _fmt_lrc_ms(ms):
+    ms = max(0, int(round(float(ms))))
+    mm = ms // 60000
+    ss = (ms % 60000) / 1000.0
+    return f"{mm:02d}:{ss:06.3f}"
+
+
+def _unquote_yaml_str(s):
+    s = str(s or "").strip()
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        return s[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    return s
+
+
+def _parse_lrclib_lyricsfile(text):
+    if not text or not isinstance(text, str):
+        return []
+    lines = []
+    cur_line = None
+    cur_word = None
+    in_lines = False
+    in_words = False
+    line_indent = None
+
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        stripped = raw.strip()
+
+        if not in_lines:
+            if stripped == "lines:":
+                in_lines = True
+            elif stripped == "lines: []":
+                return []
+            continue
+
+        # Novo bloco de topo encerraria "lines:" se houvesse
+        if indent == 0 and not stripped.startswith("- ") and stripped.endswith(":"):
+            break
+
+        if stripped.startswith("- ") and (line_indent is None or indent <= line_indent):
+            if cur_word and cur_line:
+                cur_line["words"].append(cur_word)
+                cur_word = None
+            if cur_line:
+                lines.append(cur_line)
+            line_indent = indent
+            in_words = False
+            cur_line = {"text": "", "start_ms": -1, "end_ms": -1, "words": []}
+            rest = stripped[2:].strip()
+            if rest.startswith("text:"):
+                cur_line["text"] = _unquote_yaml_str(rest[5:]).strip()
+            continue
+
+        if cur_line is None:
+            continue
+
+        if stripped == "words:":
+            in_words = True
+            continue
+        if stripped == "words: []":
+            in_words = False
+            continue
+
+        if in_words and stripped.startswith("- ") and indent > (line_indent or 0):
+            if cur_word:
+                cur_line["words"].append(cur_word)
+            cur_word = {"text": "", "start_ms": -1}
+            rest = stripped[2:].strip()
+            if rest.startswith("text:"):
+                cur_word["text"] = _unquote_yaml_str(rest[5:]).strip()
+            continue
+
+        if in_words and cur_word is not None:
+            if stripped.startswith("text:"):
+                cur_word["text"] = _unquote_yaml_str(stripped[5:]).strip()
+                continue
+            if stripped.startswith("start_ms:"):
+                try:
+                    cur_word["start_ms"] = int(round(float(stripped[9:].strip())))
+                except ValueError:
+                    pass
+                continue
+            # Saiu de words se indent voltou ao nível dos campos da linha
+            if indent <= (line_indent or 0) + 2:
+                if cur_word:
+                    cur_line["words"].append(cur_word)
+                    cur_word = None
+                in_words = False
+
+        if stripped.startswith("text:"):
+            cur_line["text"] = _unquote_yaml_str(stripped[5:]).strip()
+        elif stripped.startswith("start_ms:"):
+            try:
+                cur_line["start_ms"] = int(round(float(stripped[9:].strip())))
+            except ValueError:
+                pass
+        elif stripped.startswith("end_ms:"):
+            try:
+                cur_line["end_ms"] = int(round(float(stripped[7:].strip())))
+            except ValueError:
+                pass
+
+    if cur_word and cur_line:
+        cur_line["words"].append(cur_word)
+    if cur_line:
+        lines.append(cur_line)
+    return lines
+
+
+def _words_are_sane(words, start_ms, end_ms):
+    clean_words = [w for w in (words or []) if w.get("text") and int(w.get("start_ms", -1)) >= 0]
+    if not clean_words:
+        return False
+    if len(clean_words) == 1:
+        return end_ms > clean_words[0]["start_ms"] + 150
+    for i in range(1, len(clean_words)):
+        if clean_words[i]["start_ms"] < clean_words[i - 1]["start_ms"]:
+            return False
+    last_s = clean_words[-1]["start_ms"]
+    eff_end = end_ms if end_ms > last_s else (last_s + 250)
+    span = eff_end - clean_words[0]["start_ms"]
+    if span < max(450, len(clean_words) * 120):
+        return False
+    gaps = [clean_words[i]["start_ms"] - clean_words[i - 1]["start_ms"] for i in range(1, len(clean_words))]
+    collapsed = sum(1 for g in gaps if g < 55)
+    return collapsed <= 0.45 * len(gaps)
+
+
+def _lyricsfile_to_elrc(lines_or_text):
+    lines = _parse_lrclib_lyricsfile(lines_or_text) if isinstance(lines_or_text, str) else list(lines_or_text or [])
+    out = []
+    valid_count = 0
+    for ln in lines:
+        txt = " ".join(str(ln.get("text") or "").split())
+        start_ms = int(ln.get("start_ms", -1))
+        end_ms = int(ln.get("end_ms", -1))
+        if start_ms < 0 or not txt:
+            continue
+        low = txt.casefold()
+        if low in ("instrumental", "♪", "...") or low.startswith(("letra:", "lyrics:", "composed by")):
+            continue
+        valid_count += 1
+        words = [
+            {"text": " ".join(str(w.get("text") or "").split()), "start_ms": int(w.get("start_ms", -1))}
+            for w in (ln.get("words") or [])
+        ]
+        words = [w for w in words if w["text"] and w["start_ms"] >= 0]
+        if _words_are_sane(words, start_ms, end_ms):
+            line_start = min(start_ms, words[0]["start_ms"]) if start_ms >= 0 else words[0]["start_ms"]
+            last_s = words[-1]["start_ms"]
+            line_end = end_ms if end_ms > last_s + 80 else (last_s + 300)
+            parts = [f"<{_fmt_lrc_ms(w['start_ms'])}>{w['text']}" for w in words]
+            out.append(f"[{_fmt_lrc_ms(line_start)}]{' '.join(parts)}<{_fmt_lrc_ms(line_end)}>")
+        else:
+            out.append(f"[{_fmt_lrc_ms(start_ms)}] {txt}")
+    return "\n".join(out) if valid_count >= 3 else ""
 
 
 def _is_valid_synced_lrc(lrc_text):
@@ -392,7 +555,7 @@ def _is_valid_synced_lrc(lrc_text):
         m = _LRC_LINE_RE.search(line)
         if not m:
             continue
-        body = re.sub(r"<\d+:\d+(?:\.\d+)?>", "", m.group(3)).strip()
+        body = _LRC_WORD_RE.sub("", m.group(3)).strip()
         if not body:
             continue
         low = body.casefold()
@@ -402,11 +565,39 @@ def _is_valid_synced_lrc(lrc_text):
     return valid_lines >= 3
 
 
+def _has_word_sync_lrc(lrc_text):
+    if not lrc_text:
+        return False
+    ws_lines = 0
+    for line in str(lrc_text).splitlines():
+        if _LRC_LINE_RE.search(line) and _LRC_WORD_RE.search(line):
+            ws_lines += 1
+    return ws_lines >= 3
+
+
+def _candidate_to_lrc(cand):
+    if not isinstance(cand, dict):
+        return "", False
+    lf = cand.get("lyricsfile") or ""
+    if lf:
+        elrc = _lyricsfile_to_elrc(lf)
+        if _is_valid_synced_lrc(elrc) and _has_word_sync_lrc(elrc):
+            return elrc, True
+    synced = (cand.get("syncedLyrics") or "").strip()
+    if _is_valid_synced_lrc(synced):
+        return synced, _has_word_sync_lrc(synced)
+    if lf:
+        elrc = _lyricsfile_to_elrc(lf)
+        if _is_valid_synced_lrc(elrc):
+            return elrc, _has_word_sync_lrc(elrc)
+    return "", False
+
+
 def _score_lrclib_candidate(cand, artist, title, album, duration):
     if not isinstance(cand, dict) or cand.get("instrumental"):
         return -1.0
-    lrc = cand.get("syncedLyrics") or ""
-    if not _is_valid_synced_lrc(lrc):
+    lrc, has_ws = _candidate_to_lrc(cand)
+    if not lrc:
         return -1.0
     cand_dur = float(cand.get("duration") or 0.0)
     if duration > 0 and cand_dur > 0 and abs(cand_dur - duration) > 8.0:
@@ -441,17 +632,65 @@ def _score_lrclib_candidate(cand, artist, title, album, duration):
     if duration > 0 and cand_dur > 0:
         score += max(0.0, (8.0 - abs(cand_dur - duration)) * 3.0)
 
-    if re.search(r"<\d+:\d+(?:\.\d+)?>", lrc):
-        score += 5.0
+    if has_ws:
+        score += 18.0
     return score
 
 
-def fetch_official_lyrics(artist, title, album="", duration=0.0, get_fn=get):
+def _detect_leading_silence(audio_path):
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(audio_path),
+             "-t", "10", "-af", "silencedetect=noise=-42dB:d=0.25", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=8,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0.0
+    start = None
+    for line in r.stderr.splitlines():
+        ms = re.search(r"silence_start:\s*([0-9.]+)", line)
+        if ms:
+            val = float(ms.group(1))
+            start = val if val <= 0.05 else None
+            continue
+        me = re.search(r"silence_end:\s*([0-9.]+)", line)
+        if me and start is not None:
+            end_s = float(me.group(1))
+            if 0.30 <= end_s <= 6.0:
+                return end_s
+            return 0.0
+    return 0.0
+
+
+def _apply_leading_silence_offset(lrc_text, leading_silence, local_dur=0.0, cand_dur=0.0):
+    if not lrc_text or leading_silence < 0.30:
+        return lrc_text
+    if re.search(r"^\s*\[offset\s*:", lrc_text, re.I | re.M):
+        return lrc_text
+    stamps = [int(m[0]) * 60 + float(m[1]) for m in _LRC_LINE_RE.findall(lrc_text)]
+    if not stamps:
+        return lrc_text
+    first_t = min(stamps)
+    should_shift = (first_t < leading_silence + 0.15) or (
+        cand_dur > 0 and local_dur > 0 and (local_dur - cand_dur) >= (leading_silence - 0.35)
+    )
+    if not should_shift:
+        return lrc_text
+    off_ms = int(round(leading_silence * 1000))
+    return f"[offset:-{off_ms}]\n{lrc_text}"
+
+
+def fetch_official_lyrics(artist, title, album="", duration=0.0, get_fn=get, return_meta=False):
     c_artist = clean(str(artist or "").strip())
     c_title = clean(str(title or "").strip())
     c_album = clean(str(album or "").strip())
     if not (c_artist and c_title):
-        return ""
+        return ("", 0.0, False) if return_meta else ""
+
+    best_score = -1.0
+    best_lrc = ""
+    best_dur = 0.0
+    best_ws = False
 
     # 1) Tentativa exata via /api/get (inclui duração para evitar versões erradas)
     q_get = {"artist_name": c_artist, "track_name": c_title}
@@ -461,12 +700,19 @@ def fetch_official_lyrics(artist, title, album="", duration=0.0, get_fn=get):
         q_get["duration"] = int(round(duration))
     try:
         exact = get_fn("https://lrclib.net/api/get?" + urllib.parse.urlencode(q_get))
-        if _score_lrclib_candidate(exact, c_artist, c_title, c_album, duration) >= 40.0:
-            return exact["syncedLyrics"].strip()
+        sc = _score_lrclib_candidate(exact, c_artist, c_title, c_album, duration)
+        if sc >= 40.0:
+            lrc, has_ws = _candidate_to_lrc(exact)
+            best_score = sc
+            best_lrc = lrc
+            best_dur = float(exact.get("duration") or 0.0)
+            best_ws = has_ws
+            if has_ws:
+                return (best_lrc, best_dur, True) if return_meta else best_lrc
     except (urllib.error.URLError, OSError, ValueError):
         pass
 
-    # 2) Busca ranqueada via /api/search (com fallback sem álbum / sem feat.)
+    # 2) Busca ranqueada via /api/search (priorizando hasWordSync real e duração exata)
     queries = [{"artist_name": c_artist, "track_name": c_title}]
     if c_album:
         queries[0]["album_name"] = c_album
@@ -475,8 +721,6 @@ def fetch_official_lyrics(artist, title, album="", duration=0.0, get_fn=get):
     if no_feat and no_feat != c_title:
         queries.append({"artist_name": c_artist, "track_name": no_feat})
 
-    best_score = -1.0
-    best_lrc = ""
     for q in queries:
         try:
             results = get_fn("https://lrclib.net/api/search?" + urllib.parse.urlencode(q))
@@ -485,11 +729,17 @@ def fetch_official_lyrics(artist, title, album="", duration=0.0, get_fn=get):
         for cand in (results or []):
             sc = _score_lrclib_candidate(cand, c_artist, q["track_name"], c_album, duration)
             if sc > best_score:
-                best_score = sc
-                best_lrc = cand["syncedLyrics"].strip()
-        if best_score >= 60.0:
+                lrc, has_ws = _candidate_to_lrc(cand)
+                if lrc:
+                    best_score = sc
+                    best_lrc = lrc
+                    best_dur = float(cand.get("duration") or 0.0)
+                    best_ws = has_ws
+        if best_score >= 75.0 and best_ws:
             break
-    return best_lrc if best_score >= 25.0 else ""
+    if best_score < 25.0:
+        return ("", 0.0, False) if return_meta else ""
+    return (best_lrc, best_dur, best_ws) if return_meta else best_lrc
 
 
 def _resolve_track_meta(p, cache):
@@ -525,8 +775,10 @@ def cmd_letras(folder, force=False):
             continue
         checked += 1
         artist, title, album, dur = _resolve_track_meta(p, cache)
-        lrc = fetch_official_lyrics(artist, title, album=album, duration=dur)
+        lrc, cand_dur, _has_ws = fetch_official_lyrics(artist, title, album=album, duration=dur, return_meta=True)
         if lrc:
+            leading = _detect_leading_silence(p)
+            lrc = _apply_leading_silence_offset(lrc, leading, local_dur=dur, cand_dur=cand_dur)
             lrc_dir.mkdir(exist_ok=True)
             target.write_text(lrc + "\n", encoding="utf-8")
             found += 1
@@ -548,13 +800,15 @@ def cmd_buscar_letra(arquivo, force=True):
         print(json.dumps({"ok": True, "encontrada": True, "ja_existia": True}, ensure_ascii=False))
         return
     artist, title, album, dur = _resolve_track_meta(p, cache)
-    lrc = fetch_official_lyrics(artist, title, album=album, duration=dur)
+    lrc, cand_dur, has_ws = fetch_official_lyrics(artist, title, album=album, duration=dur, return_meta=True)
     if not lrc:
         print(json.dumps({"ok": True, "encontrada": False}, ensure_ascii=False))
         return
+    leading = _detect_leading_silence(p)
+    lrc = _apply_leading_silence_offset(lrc, leading, local_dur=dur, cand_dur=cand_dur)
     lrc_dir.mkdir(exist_ok=True)
     target.write_text(lrc + "\n", encoding="utf-8")
-    print(json.dumps({"ok": True, "encontrada": True, "origem": "LRCLIB"}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "encontrada": True, "origem": "LRCLIB", "palavra_a_palavra": bool(has_ws)}, ensure_ascii=False))
 
 
 def probe(path):
