@@ -427,8 +427,12 @@ Movable {
                             anchors.verticalCenter: parent.verticalCenter
                             width: 12
                             height: 12
-                            source: pw.host.activeList === "__favoritas__" ? "emblem-favorite-symbolic" : "media-playlist-play-symbolic"
-                            color: pw.host.activeList ? pw.musicAccent : pw.t.inkDim
+                            source: pw.host.activeList === "__favoritas__"
+                                ? Qt.resolvedUrl("../assets/icons/heart-filled.svg")
+                                : "media-playlist-play-symbolic"
+                            color: pw.host.activeList === "__favoritas__"
+                                ? "#F43F5E"
+                                : (pw.host.activeList ? pw.musicAccent : pw.t.inkDim)
                             isMask: true
                         }
                         Text {
@@ -482,17 +486,31 @@ Movable {
 
                     // favoritar faixa atual
                     Rectangle {
+                        id: favChip
                         visible: pw.hasTrack
                         width: 26
                         height: 26
                         radius: 13
-                        color: favArea.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.07)
+                        activeFocusOnTab: true
+                        color: pw.isFavorite
+                             ? Qt.rgba(0.96, 0.25, 0.37, favArea.pressed ? 0.30 : (favArea.containsMouse ? 0.24 : 0.16))
+                             : (favArea.pressed ? Qt.rgba(1, 1, 1, 0.18) : (favArea.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.07)))
+                        border.width: (pw.isFavorite || favArea.containsMouse || favChip.activeFocus) ? 1 : 0
+                        border.color: favChip.activeFocus
+                             ? "#F43F5E"
+                             : Qt.rgba(0.96, 0.25, 0.37, pw.isFavorite ? 0.45 : 0.30)
+                        scale: favArea.pressed ? 0.90 : (favArea.containsMouse ? 1.07 : 1)
                         Behavior on color { ColorAnimation { duration: 120 } }
+                        Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                        Keys.onReturnPressed: pw.host.toggleFavorite(pw.music.url)
+                        Keys.onSpacePressed: pw.host.toggleFavorite(pw.music.url)
                         Kirigami.Icon {
                             anchors.centerIn: parent
                             width: 13; height: 13
-                            source: "emblem-favorite-symbolic"
-                            color: pw.isFavorite ? pw.musicAccent : pw.t.inkDim
+                            source: pw.isFavorite
+                                ? Qt.resolvedUrl("../assets/icons/heart-filled.svg")
+                                : Qt.resolvedUrl("../assets/icons/heart-outline.svg")
+                            color: pw.isFavorite ? "#F43F5E" : (favArea.containsMouse ? "#FB7185" : pw.t.inkDim)
                             isMask: true
                         }
                         MouseArea {
@@ -505,7 +523,7 @@ Movable {
                         }
                         Tip {
                             below: true
-                            show: favArea.containsMouse
+                            show: favArea.containsMouse && !favArea.pressed
                             text: pw.isFavorite ? "Remover dos favoritos" : "Favoritar música"
                             hint: pw.isFavorite ? "Tira da playlist Favoritas" : "Adiciona na playlist Favoritas"
                         }
@@ -1664,9 +1682,12 @@ Movable {
                                         }
                                         IconButton {
                                             visible: !!bItem.modelData.favorite || bHover.hovered
-                                            icon: "emblem-favorite-symbolic"
+                                            icon: bItem.modelData.favorite
+                                                ? Qt.resolvedUrl("../assets/icons/heart-filled.svg")
+                                                : Qt.resolvedUrl("../assets/icons/heart-outline.svg")
                                             size: 24
                                             active: !!bItem.modelData.favorite
+                                            accentColor: "#F43F5E"
                                             tooltip: bItem.modelData.favorite ? "Remover favorito" : "Favoritar"
                                             onClicked: pw.host.toggleFavorite(bItem.modelData.url)
                                         }

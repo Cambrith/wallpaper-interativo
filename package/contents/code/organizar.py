@@ -47,21 +47,39 @@ HEAVY_EXT = {".flac", ".wav", ".aiff"}
 _last = [0.0]
 CACHE = Path.home() / ".cache" / "cambrith-wallpaper" / "tags.json"
 OFFSETS_FILE = Path.home() / ".cache" / "cambrith-wallpaper" / "lyric_offsets.json"
+FAVORITES_FILE = Path.home() / ".config" / "cambrith-wallpaper" / "favorites.json"
 
 
-def _load_offsets(offsets_file=OFFSETS_FILE):
+def _load_json_dict(path):
     try:
-        return json.loads(Path(offsets_file).read_text())
+        data = json.loads(Path(path).read_text())
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def _save_offsets(data, offsets_file=OFFSETS_FILE):
-    p = Path(offsets_file)
+def _save_json_dict(path, data):
+    p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False))
     os.replace(tmp, p)
+
+
+def _load_offsets(offsets_file=OFFSETS_FILE):
+    return _load_json_dict(offsets_file)
+
+
+def _save_offsets(data, offsets_file=OFFSETS_FILE):
+    _save_json_dict(offsets_file, data)
+
+
+def _load_favorites(favorites_file=FAVORITES_FILE):
+    return _load_json_dict(favorites_file)
+
+
+def _save_favorites(data, favorites_file=FAVORITES_FILE):
+    _save_json_dict(favorites_file, data)
 
 
 def _sanitize_name(name):
@@ -95,7 +113,7 @@ def _originals_bytes(folder):
     return total
 
 
-def _move_track_and_sidecars(src, dest_dir, offsets_file=OFFSETS_FILE):
+def _move_track_and_sidecars(src, dest_dir, offsets_file=OFFSETS_FILE, favorites_file=FAVORITES_FILE):
     dest_dir.mkdir(parents=True, exist_ok=True)
     novo = dest_dir / src.name
     if novo.exists():
@@ -117,6 +135,10 @@ def _move_track_and_sidecars(src, dest_dir, offsets_file=OFFSETS_FILE):
     if str(src) in offsets:
         offsets[str(novo)] = offsets.pop(str(src))
         _save_offsets(offsets, offsets_file)
+    favorites = _load_favorites(favorites_file)
+    if str(src) in favorites:
+        favorites[str(novo)] = favorites.pop(str(src))
+        _save_favorites(favorites, favorites_file)
     return novo
 
 
@@ -296,12 +318,13 @@ def audio_files(folder):
                   and len(p.relative_to(folder).parts) <= 2)
 
 
-def cmd_listar(folder, offsets_file=OFFSETS_FILE):
+def cmd_listar(folder, offsets_file=OFFSETS_FILE, favorites_file=FAVORITES_FILE):
     try:
         cache = json.loads(CACHE.read_text())
     except (OSError, ValueError):
         cache = {}
     offsets = _load_offsets(offsets_file)
+    favorites = _load_favorites(favorites_file)
     fresh, out = {}, []
     total_bytes, heavy_count = 0, 0
     for p in audio_files(folder):
@@ -311,7 +334,12 @@ def cmd_listar(folder, offsets_file=OFFSETS_FILE):
         if not (c and c.get("v") == 2 and c.get("mt") == st.st_mtime_ns and c.get("sz") == st.st_size):
             old = c or {}
             c = {"v": 2, "mt": st.st_mtime_ns, "sz": st.st_size, **probe(p)}
-            if old.get("sz") == st.st_size and "lufs" in old:   # só as tags mudaram: o áudio é o mesmo
+            old_sz = int(old.get("sz") or 0)
+            same_audio = (old_sz == st.st_size) or (
+                old_sz > 0 and abs(st.st_size - old_sz) < 65536
+                and abs(float(c.get("duration") or 0.0) - float(old.get("duration") or 0.0)) < 0.05
+            )
+            if same_audio and "lufs" in old:   # só as tags mudaram: o áudio é o mesmo
                 c["lufs"] = old["lufs"]
         fresh[key] = c
         t = c["tags"]
@@ -321,6 +349,8 @@ def cmd_listar(folder, offsets_file=OFFSETS_FILE):
         total_bytes += st.st_size
         if _is_heavy(p, st.st_size):
             heavy_count += 1
+        fav_entry = favorites.get(key)
+        is_fav = bool(fav_entry) if fav_entry is not None else (t.get("wp_favorite") == "1")
         out.append({
             "lufs": c.get("lufs"),
             "path": key, "list": rel[0] if len(rel) > 1 else "", "name": p.stem,
@@ -328,7 +358,7 @@ def cmd_listar(folder, offsets_file=OFFSETS_FILE):
             "cover": bool(c["pic"] or sidecar),
             "complete": bool(title and artist and album and (c["pic"] or sidecar)),
             "manual": bool(t.get("wp_manual")),
-            "favorite": t.get("wp_favorite") == "1",
+            "favorite": is_fav,
             "lyric_offset": float(offsets.get(key, 0.0)),
             "size_bytes": st.st_size,
         })
@@ -946,24 +976,15 @@ def cmd_organizar(folder, force):
 
 
 # ---------- favoritar ----------
-def cmd_favoritar(arquivo, valor):
+def cmd_favoritar(arquivo, valor, favorites_file=FAVORITES_FILE):
     path = Path(arquivo)
     if not path.is_file():
         raise RuntimeError("Arquivo não encontrado")
-    fav = "1" if str(valor).strip() in ("1", "true", "True", "sim") else "0"
-    ext = path.suffix.lower()
-    tmp = path.with_name(".tmp-fav" + ext)
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(path)]
-    cmd += ["-map", "0", "-c", "copy"] if ext in EMBUTE else ["-map", "0:a", "-c", "copy"]
-    if ext == ".mp3":
-        cmd += ["-id3v2_version", "3"]
-    cmd += ["-metadata", f"WP_FAVORITE={fav}", str(tmp)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size < 1000:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(r.stderr.strip()[-200:] or "Falha ao atualizar favorito")
-    tmp.replace(path)
-    print(json.dumps({"ok": True, "favorite": fav == "1"}, ensure_ascii=False))
+    fav = str(valor).strip() in ("1", "true", "True", "sim")
+    favorites = _load_favorites(favorites_file)
+    favorites[str(path)] = fav
+    _save_favorites(favorites, favorites_file)
+    print(json.dumps({"ok": True, "favorite": fav}, ensure_ascii=False))
 
 
 # ---------- atraso da letra sincronizada ----------
@@ -981,7 +1002,7 @@ def cmd_atraso_letra(arquivo, segundos, offsets_file=OFFSETS_FILE):
 
 
 # ---------- organizar faixas soltas em pastas por artista ou álbum ----------
-def cmd_agrupar(folder, por, offsets_file=OFFSETS_FILE):
+def cmd_agrupar(folder, por, offsets_file=OFFSETS_FILE, favorites_file=FAVORITES_FILE):
     loose = sorted(
         p for p in folder.iterdir()
         if p.is_file() and p.suffix.lower() in AUDIO and not p.name.startswith(".")
@@ -1005,17 +1026,19 @@ def cmd_agrupar(folder, por, offsets_file=OFFSETS_FILE):
         if (dest / p.name).exists():
             ignoradas += 1
             continue
-        _move_track_and_sidecars(p, dest, offsets_file=offsets_file)
+        _move_track_and_sidecars(p, dest, offsets_file=offsets_file, favorites_file=favorites_file)
         movidas += 1
         pastas_criadas.add(nome_pasta)
     print(json.dumps({"ok": True, "movidas": movidas, "pastas": len(pastas_criadas), "ignoradas": ignoradas}, ensure_ascii=False))
 
 
 # ---------- otimizar espaço convertendo para Opus ----------
-def cmd_otimizar(folder, bitrate=160, remover_originais=False, offsets_file=OFFSETS_FILE):
+def cmd_otimizar(folder, bitrate=160, remover_originais=False, offsets_file=OFFSETS_FILE, favorites_file=FAVORITES_FILE):
     bitrate = 128 if int(bitrate) <= 128 else 160
     offsets = _load_offsets(offsets_file)
     offsets_dirty = False
+    favorites = _load_favorites(favorites_file)
+    favorites_dirty = False
     convertidas, erros, economizados = 0, 0, 0
 
     for p in audio_files(folder):
@@ -1058,6 +1081,9 @@ def cmd_otimizar(folder, bitrate=160, remover_originais=False, offsets_file=OFFS
         if str(p) in offsets:
             offsets[str(target)] = offsets.pop(str(p))
             offsets_dirty = True
+        if str(p) in favorites:
+            favorites[str(target)] = favorites.pop(str(p))
+            favorites_dirty = True
 
         if remover_originais:
             p.unlink(missing_ok=True)
@@ -1075,6 +1101,8 @@ def cmd_otimizar(folder, bitrate=160, remover_originais=False, offsets_file=OFFS
 
     if offsets_dirty:
         _save_offsets(offsets, offsets_file)
+    if favorites_dirty:
+        _save_favorites(favorites, favorites_file)
 
     print(json.dumps({
         "ok": True,

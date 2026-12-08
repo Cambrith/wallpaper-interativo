@@ -720,14 +720,25 @@ Item {
         currentLyricOffset = t && typeof t.lyric_offset === "number" ? t.lyric_offset : 0;
     }
     function toggleFavorite(url) {
-        const t = tracksByUrl[url];
-        if (!t) return;
-        const nextVal = !t.favorite;
-        t.favorite = nextVal;
-        tracksAll = tracksAll.map(x => x.url === url ? Object.assign({}, x, { favorite: nextVal }) : x);
-        if (activeList === "__favoritas__")
-            rebuildVisible();
-        runTool(["favoritar", t.path, "--valor", nextVal ? "1" : "0"], () => scan());
+        const cur = tracksByUrl[url];
+        if (!cur) return;
+        const nextVal = !cur.favorite;
+        const applyVal = (val) => {
+            const updated = Object.assign({}, tracksByUrl[url] || cur, { favorite: val });
+            const nextMap = Object.assign({}, tracksByUrl);
+            nextMap[url] = updated;
+            tracksByUrl = nextMap;
+            tracksAll = tracksAll.map(x => x.url === url ? Object.assign({}, x, { favorite: val }) : x);
+            if (activeList === "__favoritas__")
+                rebuildVisible();
+        };
+        applyVal(nextVal);
+        runTool(["favoritar", cur.path, "--valor", nextVal ? "1" : "0"], r => {
+            if (!r || !r.ok)
+                applyVal(!nextVal);
+            else if (typeof r.favorite === "boolean" && r.favorite !== nextVal)
+                applyVal(r.favorite);
+        });
     }
     function adjustLyricOffset(delta) {
         const t = tracksByUrl[music.url];

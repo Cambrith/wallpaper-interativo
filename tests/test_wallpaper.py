@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Testes automatizados para organizar.py, sistema.py e mpris.py."""
+import contextlib
 import fcntl
 import importlib.util
+import io
 import json
 import os
 import sqlite3
@@ -83,6 +85,7 @@ class TestOrganizar(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             offsets_file = root / "offsets.json"
+            favorites_file = root / "favorites.json"
             wav = root / "Banda X - Faixa Teste.wav"
 
             # gera WAV válido (2 s, 44.1 kHz) com metadados via ffmpeg
@@ -108,27 +111,94 @@ class TestOrganizar(unittest.TestCase):
             organizar.cmd_atraso_letra(str(wav), 0.0, offsets_file=offsets_file)
             self.assertNotIn(str(wav), organizar._load_offsets(offsets_file))
 
-            # restaura offset e testa agrupar por artista
+            # restaura offset + favorito e testa agrupar por artista (migra chaves)
             organizar.cmd_atraso_letra(str(wav), -0.5, offsets_file=offsets_file)
-            organizar.cmd_agrupar(root, "artista", offsets_file=offsets_file)
+            organizar.cmd_favoritar(str(wav), "1", favorites_file=favorites_file)
+            self.assertTrue(organizar._load_favorites(favorites_file)[str(wav)])
+            organizar.cmd_agrupar(root, "artista", offsets_file=offsets_file, favorites_file=favorites_file)
             moved = root / "Banda X" / "Banda X - Faixa Teste.wav"
             self.assertTrue(moved.exists())
             self.assertTrue((root / "Banda X" / ".letras" / "Banda X - Faixa Teste.lrc").exists())
             self.assertEqual(organizar._load_offsets(offsets_file)[str(moved)], -0.5)
+            self.assertTrue(organizar._load_favorites(favorites_file)[str(moved)])
 
-            # otimiza WAV -> Opus 128k e testa favoritar + limpar originais
-            organizar.cmd_otimizar(root, bitrate=128, remover_originais=False, offsets_file=offsets_file)
+            # otimiza WAV -> Opus 128k e testa favoritar/desfavoritar sem reescrever o arquivo
+            organizar.cmd_otimizar(root, bitrate=128, remover_originais=False, offsets_file=offsets_file, favorites_file=favorites_file)
             opus = root / "Banda X" / "Banda X - Faixa Teste.opus"
             self.assertTrue(opus.exists())
             self.assertTrue((root / "Banda X" / ".originais" / "Banda X - Faixa Teste.wav").exists())
             self.assertLess(opus.stat().st_size, (root / "Banda X" / ".originais" / "Banda X - Faixa Teste.wav").stat().st_size)
             self.assertEqual(organizar._load_offsets(offsets_file)[str(opus)], -0.5)
+            self.assertTrue(organizar._load_favorites(favorites_file)[str(opus)])
 
-            organizar.cmd_favoritar(str(opus), "1")
-            self.assertEqual(organizar.tags_of(opus).get("wp_favorite"), "1")
+            st_before = opus.stat()
+            organizar.cmd_favoritar(str(opus), "0", favorites_file=favorites_file)
+            self.assertFalse(organizar._load_favorites(favorites_file)[str(opus)])
+            st_after = opus.stat()
+            self.assertEqual(st_after.st_size, st_before.st_size)
+            self.assertEqual(st_after.st_mtime_ns, st_before.st_mtime_ns)
+
+            organizar.cmd_favoritar(str(opus), "1", favorites_file=favorites_file)
+            self.assertTrue(organizar._load_favorites(favorites_file)[str(opus)])
 
             organizar.cmd_limpar_originais(root)
             self.assertFalse((root / "Banda X" / ".originais").exists())
+
+    def test_favoritar_nao_altera_opus_e_sobrescreve_tag_legada(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            opus = root / "Banda - Som.opus"
+            favorites_file = root / "favorites.json"
+            offsets_file = root / "offsets.json"
+            temp_cache = root / "tags.json"
+
+            r = subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-c:a", "libopus", "-b:a", "96k",
+                    "-metadata", "artist=Banda",
+                    "-metadata", "title=Som",
+                    "-metadata", "WP_FAVORITE=1",
+                    str(opus),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+            def run_listar():
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    organizar.cmd_listar(root, offsets_file=offsets_file, favorites_file=favorites_file)
+                return json.loads(buf.getvalue())["faixas"][0]
+
+            orig_cache = organizar.CACHE
+            organizar.CACHE = temp_cache
+            try:
+                # Mede e simula LUFS no cache
+                f1 = run_listar()
+                self.assertTrue(f1["favorite"])
+                cache_data = json.loads(temp_cache.read_text())
+                cache_data[str(opus)]["lufs"] = -14.2
+                temp_cache.write_text(json.dumps(cache_data))
+
+                st0 = opus.stat()
+                organizar.cmd_favoritar(str(opus), "0", favorites_file=favorites_file)
+                st1 = opus.stat()
+                self.assertEqual(st1.st_size, st0.st_size)
+                self.assertEqual(st1.st_mtime_ns, st0.st_mtime_ns)
+
+                f2 = run_listar()
+                self.assertFalse(f2["favorite"])
+                self.assertEqual(f2["lufs"], -14.2)
+
+                organizar.cmd_favoritar(str(opus), "1", favorites_file=favorites_file)
+                f3 = run_listar()
+                self.assertTrue(f3["favorite"])
+                self.assertEqual(f3["lufs"], -14.2)
+            finally:
+                organizar.CACHE = orig_cache
 
     def test_fetch_official_lyrics_ranks_exact_duration_and_rejects_wrong_versions(self):
         valid_lrc = "[00:10.00]Line one\n[00:14.00]Line two\n[00:18.00]Line three"
@@ -1152,13 +1222,15 @@ function makeParam(val) {
 class FakeAudioContext {
   constructor() {
     this.currentTime = 1.0; this.sampleRate = 44100; this.state = "running"; this.destination = {};
-    this.oscCount = 0; this.disconnectedCount = 0;
+    this.oscCount = 0; this.disconnectedCount = 0; this.gains = [];
     globalThis._lastAudioCtx = this;
   }
   resume() { return Promise.resolve(); }
   createGain() {
     const self = this;
-    return { gain: makeParam(1), connect() {}, disconnect() { self.disconnectedCount++; } };
+    const node = { gain: makeParam(1), connect() {}, disconnect() { self.disconnectedCount++; } };
+    this.gains.push(node);
+    return node;
   }
   createBiquadFilter() { return { type: "", frequency: { value: 0 }, Q: { value: 0 }, gain: makeParam(0), connect() {} }; }
   createDynamicsCompressor() { return { threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}, connect() {} }; }
@@ -1212,6 +1284,23 @@ if (!st.playing) throw new Error("Esperava playing=true apos startPlaying");
 if (typeof st.sentAt !== "number" || st.sentAt <= 0) throw new Error("Esperava sentAt valido no estado");
 if (typeof st.latency !== "number" || st.latency < 0) throw new Error("Esperava latency nao-negativa no estado");
 const beforeUrl = st.url;
+
+// Atualizacao de playlist sem lufs nao deve zerar o lufs da faixa atual (evita salto de volume)
+const loudTracks = [
+  { url: "file:///a.opus", name: "Artista A - Faixa 1", lufs: -8 },
+  { url: "file:///b.opus", name: "Artista B - Faixa 2", lufs: -14 },
+];
+sandbox.wp.setPlaylist(loudTracks, { startPlaying: true });
+sandbox.wp.setPlaylist([
+  { url: "file:///a.opus", name: "Artista A - Faixa 1", lufs: null },
+  { url: "file:///b.opus", name: "Artista B - Faixa 2", lufs: -14 },
+], {});
+// Verifica que nenhum deck foi rebaixado para ganho 1.0 (0 dB); o deck ativo mantém ~0.501 (-6 dB)
+const deckGains = globalThis._lastAudioCtx ? globalThis._lastAudioCtx.gains.slice(2, 4).map(g => g.gain.value) : [];
+if (!deckGains.some(v => Math.abs(v - 0.501187) < 0.02)) {
+  throw new Error("Esperava preservacao do ganho LUFS (~0.501) mesmo com lufs:null, veio " + JSON.stringify(deckGains));
+}
+sandbox.wp.setPlaylist(tracks, { startPlaying: true });
 
 sandbox.wp.command("seek", 0.25);
 sandbox.wp.command("haltForFocus");

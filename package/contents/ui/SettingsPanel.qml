@@ -1212,8 +1212,10 @@ Rectangle {
                                         anchors.right: queueBtn.left
                                         anchors.rightMargin: 2
                                         anchors.verticalCenter: parent.verticalCenter
-                                        icon: "emblem-favorite-symbolic"
-                                        iconColor: tr.modelData.favorite ? panel.t.accent : panel.t.inkDim
+                                        icon: tr.modelData.favorite
+                                            ? Qt.resolvedUrl("../assets/icons/heart-filled.svg")
+                                            : Qt.resolvedUrl("../assets/icons/heart-outline.svg")
+                                        iconColor: tr.modelData.favorite ? "#F43F5E" : panel.t.inkDim
                                         onClicked: panel.host.toggleFavorite(tr.modelData.fileUrl)
                                     }
                                     RoundIcon {

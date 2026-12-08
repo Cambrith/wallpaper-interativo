@@ -823,7 +823,11 @@ window.wp = {
     state.pos = idx >= 0 ? state.order.indexOf(idx) : -1;
     // a medição de volume pode chegar depois: atualiza o ganho da faixa atual sem pulo
     if (curUrl && idx >= 0 && A().item && !state.fading) {
-      A().item = list[idx];
+      const prevLufs = A().item.lufs;
+      const incoming = list[idx];
+      A().item = (typeof incoming.lufs !== "number" && typeof prevLufs === "number")
+        ? Object.assign({}, incoming, { lufs: prevLufs })
+        : incoming;
       if (A().gain) ramp(A().gain.gain, trackGain(A().item), 1.0);
     }
     if (opts && opts.playUrl) {
