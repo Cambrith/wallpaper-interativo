@@ -35,7 +35,7 @@ Window {
             "Vignette": true, "VignetteStrength": 0.6, "TimeTint": true, "TintStrength": 1.0,
             "Rain": false, "RainAmount": 60, "Grain": false, "GrainStrength": 0.06,
             "MusicReactive": true, "MusicReactiveStrength": 0.65, "MusicReactiveMode": "teclado",
-            "FocusDim": 0.42, "FocusHidePlayer": true,
+            "FocusDim": 0.42, "FocusHidePlayer": true, "FocusDoNotDisturb": true,
             "ShowClock": true, "ClockPos": "livre", "ClockX": 0.049, "ClockY": 0.084, "ClockSize": 96, "ClockWeight": 200,
             "ClockSeconds": false, "ClockShowDate": true, "ClockOpacity": 0.92, "Clock12h": false,
             "ClockGreeting": false, "ClockDateFormat": "completa", "ClockDateCase": "inicial",
@@ -46,11 +46,13 @@ Window {
             "MusicFolder": "file:///home/cambrith/Músicas/Papel de Parede",
             "MusicPlaylist": "", "MusicVolume": 60, "Shuffle": true, "RepeatCount": -1, "AutoplayMusic": false,
             "Normalize": true, "Crossfade": 0, "SmoothPause": true, "ResumePlayback": true,
-            "LastTrack": "", "LastPos": 0, "CoverColors": true, "ShowLyrics": true, "LyricsOnline": false,
+            "LastTrack": "", "LastPos": 0, "CoverColors": true, "ShowLyrics": true, "LyricsOnline": false, "LyricsKaraoke": true, "LyricsShowNext": true,
             "MprisEnabled": true, "ShowPomodoro": true, "PomodoroFocusMin": 25, "PomodoroShortMin": 5, "PomodoroLongMin": 15,
+            "PomodoroAutoFocusMode": true, "PomodoroAutoBreak": false, "PomodoroAutoFocus": false,
+            "PomodoroSoundStart": true, "PomodoroSoundEnd": true, "PomodoroSoundStyle": "sino", "PomodoroSoundVolume": 70,
             "EqEnabled": true, "EqPreset": "graves", "EqBands": "5,3,0,1,2",
             "ShowStats": true, "StatsStyle": "completo", "StatsX": 0.049, "StatsY": 0.69, "StatsInterval": 3, "StatsHideIp": true,
-            "ShowAgents": true, "AgentsHideWhenIdle": false, "AgentsX": 0.764, "AgentsY": 0.64,
+            "ShowAgents": true, "AgentsStyle": "completo", "AgentsHideWhenIdle": false, "AgentsX": 0.764, "AgentsY": 0.64,
             "AccentColor": "#7fc4ff"
         })
         function setConfig(k, v) { configuration[k] = v; }
@@ -62,11 +64,51 @@ Window {
         function fakePlaying() {
             systemLine = "CPU 18% · RAM 54%";
             agentsWaiting = 1;
+            agentsLaunchers = [
+                { id: "antigravity", name: "Antigravity", mascot: "antigravity" },
+                { id: "claude", name: "Claude", mascot: "claude" },
+                { id: "nod", name: "Nod", mascot: "nod" },
+                { id: "minerva", name: "Minerva", mascot: "minerva" }
+            ];
+            agentsSummary = { sessions_today: 4, working: 2, waiting: 1, idle: 1 };
             agentsList = [
-                { id: "claude", key: "claude:computer-use-linux", name: "Claude", mascot: "claude", state: "edit", state_label: "Editando código", project: "computer-use-linux", task: "Editando server.py", subagents: 1, uptime_min: 14 },
-                { id: "antigravity", key: "antigravity", name: "Antigravity", mascot: "antigravity", state: "wait", state_label: "Aguardando você", project: "wallpaper-interativo", task: "Aguardando escolha", subagents: 0, uptime_min: 20 },
-                { id: "nod", key: "nod", name: "Nod", mascot: "nod", state: "run", state_label: "Executando comando", project: "Fluxos", task: "Executando fluxo", subagents: 0, uptime_min: 9 },
-                { id: "minerva_dev", key: "minerva_dev:auren", name: "Minerva Dev", mascot: "minerva_dev", state: "idle", state_label: "Ocioso", project: "Auren IA", task: "Pronto (fcc-claude)", subagents: 0, uptime_min: 5 }
+                {
+                    id: "claude", key: "claude:computer-use-linux", name: "Claude", mascot: "claude",
+                    state: "edit", state_label: "Editando código", project: "computer-use-linux",
+                    task: "Editando server.py", focus: "Editando server.py", title: "Ajustar cliques relativos",
+                    meta: "Opus 5.5 · 142k ctx", resume_cmd: "claude --resume 1234",
+                    cwd: "/home/cambrith/Projetos/computer-use-linux", subagents: 1, uptime_min: 14,
+                    steps_done: 0, steps_total: 0, steps: [], can_focus: true
+                },
+                {
+                    id: "antigravity", key: "antigravity", name: "Antigravity", mascot: "antigravity",
+                    state: "wait", state_label: "Aguardando você", project: "wallpaper-interativo",
+                    task: "Aguardando escolha", focus: "Revisar plano do widget", title: "Organização De Agentes E Widgets",
+                    meta: "Gemini 4 Neon · 154k ctx", resume_cmd: "", cwd: "/home/cambrith/Projetos/wallpaper-interativo",
+                    subagents: 0, uptime_min: 20, steps_done: 2, steps_total: 4,
+                    steps: [
+                        { title: "Diagnosticar falhas de sincronia", status: "done" },
+                        { title: "Evoluir painel dos agentes", status: "in_progress" },
+                        { title: "Validar prévia offscreen", status: "pending" }
+                    ],
+                    can_focus: true
+                },
+                {
+                    id: "nod", key: "nod", name: "Nod", mascot: "nod",
+                    state: "run", state_label: "Executando comando", project: "Fluxos",
+                    task: "Executando fluxo", focus: "Executando fluxo", title: "", meta: "",
+                    subagents: 0, uptime_min: 9, steps_done: 0, steps_total: 0, steps: [], can_focus: true
+                },
+                {
+                    id: "minerva_dev", key: "minerva_dev:auren", name: "Minerva Dev", mascot: "minerva_dev",
+                    state: "idle", state_label: "Ocioso", project: "Auren IA",
+                    task: "Pronto (fcc-claude)", focus: "Pronto (fcc-claude)", title: "", meta: "",
+                    subagents: 0, uptime_min: 5, steps_done: 0, steps_total: 0, steps: [], can_focus: false
+                }
+            ];
+            agentsRecent = [
+                { id: "antigravity", agent: "Antigravity", mascot: "antigravity", title: "Organização De Agentes E Widgets", project: "wallpaper-interativo", ago: "agora", running: true, meta: "154 passos" },
+                { id: "claude", agent: "Claude", mascot: "claude", title: "GRUB erro e opções avançadas", project: "cambrith-grub", ago: "2m", running: false, meta: "Opus 5.5 · 259k ctx", resume_cmd: "claude --resume abc" }
             ];
             weather.ready = true;
             weather.loading = false;
@@ -148,6 +190,7 @@ Window {
             music.dur = 216;
             music.bass = 0.75;
             music.queue = tracksAll.slice(0, 2).map(x => x.url);
+            music.lyrics = parseLrc("[00:40.00]I tried so hard and got so far\n[00:44.00]But in the end it doesn't even matter\n[00:48.50]I had to fall to lose it all");
         }
     }
 
@@ -178,10 +221,18 @@ Window {
             shot("1f-clima-detalhes", () => {
                 layer.weatherOpen = false;
                 const pl = layer.children.find(c => c.keyX === "PlayerX");
-                pl.cardMode = "pomodoro";
-                layer.pomoRunning = true;
+                // Simula ciclo completo: Musica -> Pomodoro (corte) -> Iniciar Foco -> Pausar -> Voltar Musica
+                const beforeTrack = layer.music.name;
+                pl.setCardMode("pomodoro");
+                if (layer.music.playing)
+                    console.warn("PREVIEW_ASSERT_FAIL: musica ainda tocando ao converter para Pomodoro");
+                layer.pomoStart();
+                if (!layer.pomoRunning || !layer.focusMode)
+                    console.warn("PREVIEW_ASSERT_FAIL: pomoStart nao ativou pomoRunning/focusMode");
                 layer.pomoSecondsLeft = 1452;
+                layer.pomoRemainingMs = 1452000;
                 pomoShot.start();
+                console.log("PREVIEW_CYCLE_OPEN:", JSON.stringify({ beforeTrack, cardMode: pl.cardMode, musicPlaying: layer.music.playing, pomoRunning: layer.pomoRunning, focusMode: layer.focusMode }));
             });
         }
     }
@@ -190,7 +241,12 @@ Window {
         onTriggered: {
             shot("1c-pomodoro", () => {
                 const pl = layer.children.find(c => c.keyX === "PlayerX");
-                pl.cardMode = "queue";
+                layer.pomoPause();
+                const focusAfterPause = layer.focusMode;
+                pl.returnToMusic();
+                const trackAfterReturn = layer.music.name;
+                console.log("PREVIEW_CYCLE_RETURN:", JSON.stringify({ focusAfterPause, cardMode: pl.cardMode, trackAfterReturn }));
+                pl.setCardMode("queue");
                 queueShot.start();
             });
         }
@@ -200,8 +256,21 @@ Window {
         onTriggered: {
             shot("1e-fila", () => {
                 const pl = layer.children.find(c => c.keyX === "PlayerX");
-                pl.cardMode = "music";
-                layer.focusMode = true;
+                pl.openBrowse();
+                if (layer.playlistNames.indexOf("NCS - Nostalgia") >= 0)
+                    pl.browseList = "NCS - Nostalgia";
+                browseShot.start();
+            });
+        }
+    }
+    Timer {
+        id: browseShot; interval: 450
+        onTriggered: {
+            shot("1b-playlists", () => {
+                const pl = layer.children.find(c => c.keyX === "PlayerX");
+                pl.setCardMode("music");
+                layer.setFocusMode(true, false);
+                layer.pomoRunning = true;
                 focusShot.start();
             });
         }
@@ -210,7 +279,7 @@ Window {
         id: focusShot; interval: 600
         onTriggered: {
             shot("1d-foco", () => {
-                layer.focusMode = false;
+                layer.setFocusMode(false, false);
                 layer.pomoRunning = false;
                 const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
                 corner.open = true;
@@ -221,7 +290,7 @@ Window {
     Timer {
         id: tmr; interval: 450
         property int n: 0
-        readonly property var secs: ["fundo", "relogio", "musicas", "desempenho"]
+        readonly property var secs: ["fundo", "foco", "relogio", "musicas", "desempenho"]
         onTriggered: {
             const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
             const panel = corner.children.find(c => c.hasOwnProperty("section"));
@@ -236,6 +305,37 @@ Window {
                 return;
             }
             if (n === secs.length + 1) {
+                corner.panelOpen = false;
+                corner.open = false;
+                layer.agentsList = [];
+                layer.agentsWaiting = 0;
+                n++;
+                delayShot.name = "1g-agentes-espera";
+                delayShot.start();
+                return;
+            }
+            if (n === secs.length + 2) {
+                const aw = layer.children.find(c => c.keyX === "AgentsX");
+                if (aw) aw.tab = "history";
+                n++;
+                delayShot.name = "1h-agentes-historico";
+                delayShot.start();
+                return;
+            }
+            if (n === secs.length + 3) {
+                const pl = layer.children.find(c => c.keyX === "PlayerX");
+                layer.music.pos = 41.8;
+                layer.music.posStamp = Date.now();
+                if (pl) {
+                    pl.livePos = 41.8;
+                    pl.setCardMode("lyrics");
+                }
+                n++;
+                delayShot.name = "1i-letras";
+                delayShot.start();
+                return;
+            }
+            if (n === secs.length + 4) {
                 Qt.quit();
                 return;
             }

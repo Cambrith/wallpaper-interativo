@@ -30,4 +30,6 @@ if not text:
         pass
 if not re.search(r"\[\d+:\d+(?:\.\d+)?\]", text):
     text = ""
+else:
+    text = text.replace("\r\n", "\n")
 print(json.dumps(text[:60000], ensure_ascii=False))

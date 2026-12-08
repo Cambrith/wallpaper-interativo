@@ -16,7 +16,7 @@ Item {
     property real smoothBass: bassLevel
     Behavior on smoothBass { NumberAnimation { duration: 95; easing.type: Easing.OutQuad } }
 
-    readonly property bool reactActive: !!cfg.MusicReactive && animate && smoothBass > 0.005
+    readonly property bool reactActive: !!cfg.MusicReactive && animate && !focusMode && smoothBass > 0.005
     readonly property string reactMode: cfg.MusicReactiveMode || "teclado"
     readonly property bool reactKeyboard: reactActive && (reactMode === "teclado" || reactMode === "ambos")
     readonly property bool reactAmbient: reactActive && (reactMode === "ambiente" || reactMode === "ambos")
@@ -122,7 +122,7 @@ Item {
         sourceComponent: Item {
             ParticleSystem {
                 id: rainSystem
-                paused: !root.animate
+                paused: !root.animate || root.focusMode
             }
             ImageParticle {
                 system: rainSystem
@@ -179,7 +179,7 @@ Item {
             }
             Timer {
                 interval: 100 // 10 quadros por segundo bastam para o grão
-                running: root.animate
+                running: root.animate && !root.focusMode
                 repeat: true
                 onTriggered: {
                     grain.x = -Math.floor(Math.random() * 256);
@@ -189,12 +189,33 @@ Item {
         }
     }
 
-    // ---------- escurecimento do modo foco ----------
+    // ---------- escurecimento e vinheta sutil do modo foco ----------
     Rectangle {
         anchors.fill: parent
         color: "#03050a"
         visible: opacity > 0.002
         opacity: root.focusMode ? (root.cfg.FocusDim ?? 0.42) : 0
         Behavior on opacity { NumberAnimation { duration: 420; easing.type: Easing.InOutCubic } }
+    }
+    Shape {
+        anchors.fill: parent
+        visible: opacity > 0.002
+        opacity: root.focusMode ? 0.52 : 0
+        Behavior on opacity { NumberAnimation { duration: 420; easing.type: Easing.InOutCubic } }
+        ShapePath {
+            strokeWidth: 0
+            strokeColor: "transparent"
+            fillGradient: RadialGradient {
+                centerX: root.width * 0.5
+                centerY: root.height * 0.45
+                centerRadius: Math.max(root.width, root.height) * 0.68
+                focalX: root.width * 0.5
+                focalY: root.height * 0.45
+                GradientStop { position: 0.0; color: "transparent" }
+                GradientStop { position: 0.65; color: Qt.rgba(0.02, 0.02, 0.04, 0.25) }
+                GradientStop { position: 1.0; color: Qt.rgba(0.01, 0.01, 0.02, 0.72) }
+            }
+            PathRectangle { x: 0; y: 0; width: root.width; height: root.height }
+        }
     }
 }

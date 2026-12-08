@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """Detector local e leve de agentes de IA ativos no momento (sem APIs externas)."""
+import fcntl
 import json
 import os
 import re
+import shutil
+import sqlite3
+import subprocess
+import sys
 import time
+import urllib.parse
+from datetime import datetime
 from pathlib import Path
 
 CACHE_DIR = Path.home() / ".cache" / "cambrith-wallpaper"
@@ -42,6 +49,7 @@ CLAUDE_TOOL_MAP = {
     "Bash": ("run", "Executando comando"),
     "Agent": ("think", "Coordenando subagente"),
     "Task": ("think", "Coordenando subagente"),
+    "TodoWrite": ("think", "Atualizando tarefas"),
     "AskUserQuestion": ("wait", "Aguardando escolha"),
     "WebSearch": ("read", "Pesquisando na web"),
     "WebFetch": ("read", "Lendo página web"),
@@ -49,15 +57,43 @@ CLAUDE_TOOL_MAP = {
 
 AGY_TOOL_MAP = {
     "edit_file": ("edit", "Editando"),
+    "write_file": ("edit", "Escrevendo"),
     "write_to_file": ("edit", "Escrevendo"),
+    "replace_file_content": ("edit", "Editando"),
+    "multi_replace_file_content": ("edit", "Editando"),
     "read_file": ("read", "Lendo"),
-    "run_command": ("run", "Executando comando"),
+    "view_file": ("read", "Lendo"),
+    "view_file_outline": ("read", "Analisando código"),
+    "view_code_item": ("read", "Lendo código"),
+    "grep_search": ("read", "Buscando no código"),
+    "find_by_name": ("read", "Explorando arquivos"),
+    "list_dir": ("read", "Listando pasta"),
     "search_web": ("read", "Pesquisando na web"),
+    "read_url_content": ("read", "Lendo página web"),
+    "read_resource": ("read", "Lendo recurso"),
+    "list_resources": ("read", "Listando recursos"),
+    "run_command": ("run", "Executando comando"),
+    "command_status": ("run", "Verificando comando"),
+    "send_command_input": ("run", "Enviando entrada"),
+    "run_workflow": ("run", "Executando fluxo"),
+    "call_mcp_tool": ("run", "Chamando ferramenta"),
     "invoke_subagent": ("think", "Coordenando subagente"),
-    "ask_question": ("wait", "Aguardando escolha"),
+    "define_subagent": ("think", "Definindo subagente"),
     "exit_plan_mode": ("think", "Revisando plano"),
     "enter_plan_mode": ("think", "Planejando"),
+    "update_focus": ("think", "Focando tarefa"),
+    "update_steps": ("think", "Atualizando etapas"),
+    "swarm": ("think", "Coordenando enxame"),
+    "send_message": ("think", "Comunicando agente"),
+    "manage_task": ("think", "Gerenciando tarefa"),
+    "manage_subagents": ("think", "Gerenciando subagentes"),
+    "schedule": ("think", "Agendando tarefa"),
+    "ask_question": ("wait", "Aguardando escolha"),
+    "notify_user": ("wait", "Aguardando você"),
 }
+
+FOCUSABLE_AGENTS = {"antigravity", "claude", "nod", "minerva"}
+SCRATCH_DIR_RE = re.compile(r"(?:claude[-_/]scratch|scratch[-_]\d{4}[-_]\d{2}[-_]\d{2}[-_])", re.IGNORECASE)
 
 
 def _tail_lines(path, max_bytes=32768):
@@ -144,14 +180,14 @@ def _load_cpu_cache(path):
             return data
     except (OSError, ValueError):
         pass
-    return {"ts": 0.0, "ticks": {}}
+    return {"ts": 0.0, "ticks": {}, "streaks": {}}
 
 
-def _save_cpu_cache(path, ts, ticks_map):
+def _save_cpu_cache(path, ts, ticks_map, streaks_map=None):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"ts": ts, "ticks": ticks_map}))
+        tmp.write_text(json.dumps({"ts": ts, "ticks": ticks_map, "streaks": streaks_map or {}}))
         os.replace(tmp, path)
     except OSError:
         pass
@@ -161,39 +197,295 @@ def _short_path_name(val):
     if not val:
         return ""
     p = Path(str(val))
-    name = p.name or str(val)
-    return name
+    return p.name or str(val)
 
 
 def _encode_claude_project(path_str):
     return re.sub(r"[^A-Za-z0-9]", "-", str(path_str))
 
 
-def _analyze_claude_jsonl(path, now):
-    lines, mtime = _tail_lines(path)
+def _is_scratch_workspace(path_or_slug):
+    return bool(path_or_slug and SCRATCH_DIR_RE.search(str(path_or_slug)))
+
+
+def _format_ago(age_sec):
+    s = max(0, int(age_sec))
+    if s < 60:
+        return "agora"
+    m = s // 60
+    if m < 60:
+        return f"{m}m"
+    h = m // 60
+    if h < 24:
+        return f"{h}h"
+    return f"{h // 24}d"
+
+
+def _short_model(model_str):
+    raw = str(model_str or "").strip()
+    m = raw.lower()
+    if not m:
+        return ""
+    for family in ("opus", "sonnet", "haiku"):
+        if family in m:
+            ver = re.search(rf"{family}[- ](\d+)[-.](\d+)", m)
+            if ver:
+                return f"{family.capitalize()} {ver.group(1)}.{ver.group(2)}"
+            return family.capitalize()
+    if "gemini" in m:
+        ver = re.search(r"gemini[- ](\d+(?:\.\d+)?)(?:[- ]([a-z]+))?", m)
+        if ver:
+            sub = ver.group(2) or ""
+            tier = f" {sub.capitalize()}" if sub and sub not in ("high", "low", "medium") else ""
+            return f"Gemini {ver.group(1)}{tier}"
+        return "Gemini"
+    if "nemotron" in m:
+        ver = re.search(r"nemotron[- ](\d+)(?:[- ]([a-z]+))?", m)
+        if ver:
+            sub = f" {ver.group(2).capitalize()}" if ver.group(2) else ""
+            return f"Nemotron {ver.group(1)}{sub}"
+        return "Nemotron"
+    if "qwen" in m:
+        ver = re.search(r"qwen[- ]?(\d+(?:\.\d+)?)", m)
+        return f"Qwen {ver.group(1)}" if ver else "Qwen"
+    if "llama" in m:
+        ver = re.search(r"llama[- ]?(\d+(?:\.\d+)?)", m)
+        return f"Llama {ver.group(1)}" if ver else "Llama"
+    if "mistral" in m:
+        return "Mistral"
+    if "gpt-" in m or "codex" in m:
+        return raw[:20]
+    if "deepseek" in m:
+        return "DeepSeek"
+    return raw[:18]
+
+
+def _format_tokens(n):
+    if not n or n <= 0:
+        return ""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M ctx"
+    if n >= 1000:
+        return f"{round(n / 1000)}k ctx"
+    return f"{n} ctx"
+
+
+def _clean_json_str(val):
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        return str(val).strip()
+    s = val.strip()
+    if (s.startswith('"') and s.endswith('"')) or (s.startswith("{") or s.startswith("[")):
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, str):
+                return parsed.strip()
+            return parsed
+        except ValueError:
+            pass
+    return s.strip('"').strip()
+
+
+def _parse_agy_args(call):
+    raw = call.get("arguments")
+    if raw is None:
+        raw = call.get("args")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _clip(txt, limit):
+    s = str(txt or "").strip()
+    if len(s) <= limit:
+        return s
+    cut = s[: max(1, limit - 1)].rstrip()
+    if " " in cut and limit >= 20:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut + "…"
+
+
+def _normalize_steps(items, title_key="title"):
+    out = []
+    done = 0
+    current = ""
+    if isinstance(items, str):
+        try:
+            items = json.loads(items)
+        except ValueError:
+            items = []
+    if not isinstance(items, list):
+        return out, 0, 0, ""
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        t = str(_clean_json_str(item.get(title_key) or item.get("content") or item.get("title") or "")).strip()
+        st = str(_clean_json_str(item.get("status") or "pending")).lower()
+        if st in ("done", "completed"):
+            norm_st = "done"
+            done += 1
+        elif st == "in_progress":
+            norm_st = "in_progress"
+            if not current and t:
+                current = t
+        elif st in ("skipped", "failed"):
+            norm_st = st
+        else:
+            norm_st = "pending"
+        if t:
+            out.append({"title": t[:56], "status": norm_st})
+    total = len(out)
+    # mantém os passos mais relevantes para prévia compacta (em progresso + próximos)
+    if len(out) > 4:
+        in_prog_idx = next((i for i, s in enumerate(out) if s["status"] == "in_progress"), None)
+        if in_prog_idx is not None:
+            start = max(0, min(in_prog_idx - 1, len(out) - 4))
+            peek = out[start : start + 4]
+        else:
+            peek = out[-4:]
+    else:
+        peek = out
+    return peek, done, total, current
+
+
+def _launcher_specs():
+    home = Path.home()
+    specs = []
+
+    agy_bin = home / ".local" / "bin" / "antigravity"
+    agy_cmd = str(agy_bin) if agy_bin.exists() else shutil.which("antigravity")
+    if agy_cmd:
+        specs.append({"id": "antigravity", "name": "Antigravity", "mascot": "antigravity", "cmd": [agy_cmd]})
+
+    claude_cmd = "/usr/bin/claude-desktop" if Path("/usr/bin/claude-desktop").exists() else shutil.which("claude-desktop")
+    if claude_cmd:
+        specs.append({"id": "claude", "name": "Claude", "mascot": "claude", "cmd": [claude_cmd]})
+
+    flatpak_bin = shutil.which("flatpak")
+    if flatpak_bin and (
+        (home / ".var" / "app" / "io.n8n.Nod").exists()
+        or (home / ".local" / "share" / "applications" / "io.n8n.Nod.desktop").exists()
+    ):
+        specs.append({"id": "nod", "name": "Nod", "mascot": "nod", "cmd": [flatpak_bin, "run", "io.n8n.Nod"]})
+
+    minerva_bin = home / ".local" / "bin" / "minerva"
+    minerva_cmd = str(minerva_bin) if minerva_bin.exists() else shutil.which("minerva")
+    if minerva_cmd:
+        specs.append({"id": "minerva", "name": "Minerva", "mascot": "minerva", "cmd": [minerva_cmd]})
+
+    return specs
+
+
+def _available_launchers():
+    return [{"id": s["id"], "name": s["name"], "mascot": s["mascot"]} for s in _launcher_specs()]
+
+
+def launch_agent(agent_id):
+    aid = str(agent_id or "").strip().lower()
+    spec = next((s for s in _launcher_specs() if s["id"] == aid), None)
+    if not spec:
+        return {"ok": False, "erro": f"Agente desconhecido ou indisponível: {aid}"}
+    try:
+        subprocess.Popen(
+            spec["cmd"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return {"ok": True, "launched": aid}
+    except OSError as exc:
+        return {"ok": False, "erro": str(exc)}
+
+
+def _has_active_cli_child(pid, children_by_ppid):
+    ignored = ("mcp", "hevy-mcp-bridge", "computer-use-linux", "resource_tracker", "chrome_crashpad", "disclaimer")
+    visited = {int(pid)}
+    queue = list(children_by_ppid.get(int(pid), ()))
+    while queue:
+        ch = queue.pop()
+        cl = (ch.get("cmdline") or "").lower()
+        comm = (ch.get("comm") or "").lower()
+        if not any(ig in cl or ig in comm for ig in ignored):
+            return True
+        cpid = int(ch.get("pid") or 0)
+        if cpid not in visited:
+            visited.add(cpid)
+            queue.extend(children_by_ppid.get(cpid, ()))
+    return False
+
+
+def _analyze_claude_jsonl(path, now, has_live_child=False):
+    lines, mtime = _tail_lines(path, max_bytes=49152)
     age = max(0.0, now - mtime)
     state = "idle"
     task = "Pronto · aguardando comando"
     subagents = 0
     project = ""
+    title = ""
+    model = ""
+    ctx_tokens = 0
+    cwd_full = ""
+    steps = []
+    steps_done = 0
+    steps_total = 0
+    current_step = ""
 
-    # tenta recuperar cwd do tail ou nome da pasta
     active_subagents = set()
     last_kind = ""
+    last_stop_reason = None
     for line in lines:
         try:
             d = json.loads(line)
         except ValueError:
             continue
         if isinstance(d.get("cwd"), str) and d["cwd"]:
+            cwd_full = d["cwd"]
             project = _short_path_name(d["cwd"])
+        if d.get("type") == "custom-title" and isinstance(d.get("customTitle"), str):
+            title = d["customTitle"].strip()
+        elif not title and d.get("type") == "last-prompt" and isinstance(d.get("lastPrompt"), str):
+            title = d["lastPrompt"].strip().splitlines()[0]
+        elif d.get("type") == "api-request":
+            last_kind = "thinking"
+            last_stop_reason = None
+            state = "think"
+            task = "Gerando resposta"
         msg = d.get("message")
         if not isinstance(msg, dict):
             continue
+        if isinstance(msg.get("model"), str) and msg["model"]:
+            model = _short_model(msg["model"])
+        usage = msg.get("usage")
+        if isinstance(usage, dict):
+            tot = (
+                int(usage.get("input_tokens") or 0)
+                + int(usage.get("cache_read_input_tokens") or 0)
+                + int(usage.get("cache_creation_input_tokens") or 0)
+            )
+            if tot > 0:
+                ctx_tokens = tot
         role = msg.get("role")
         content = msg.get("content")
+        if role == "assistant":
+            last_stop_reason = msg.get("stop_reason")
         if not isinstance(content, list):
+            if role == "user" and isinstance(content, str):
+                cleaned = content.strip()
+                if cleaned and not cleaned.startswith("<"):
+                    if not title:
+                        title = cleaned.splitlines()[0]
+                    last_kind = "user_prompt"
+                    last_stop_reason = None
+                    state = "think"
+                    task = "Analisando pedido"
             continue
+        has_tool_result = False
+        user_text = ""
         for item in content:
             if not isinstance(item, dict):
                 continue
@@ -204,54 +496,107 @@ def _analyze_claude_jsonl(path, now):
                 if tname in ("Agent", "Task") and tid:
                     active_subagents.add(tid)
                 inp = item.get("input") if isinstance(item.get("input"), dict) else {}
-                mapped_state, prefix = CLAUDE_TOOL_MAP.get(tname, ("run", f"Usando {tname}" if tname else "Trabalhando"))
+                if tname == "TodoWrite" and isinstance(inp.get("todos"), list):
+                    steps, steps_done, steps_total, current_step = _normalize_steps(inp["todos"], title_key="content")
+                if tname in CLAUDE_TOOL_MAP:
+                    mapped_state, prefix = CLAUDE_TOOL_MAP[tname]
+                elif tname.startswith("mcp__"):
+                    short_mcp = tname.split("__")[-1].replace("_", " ").strip()
+                    if "plan" in short_mcp:
+                        mapped_state, prefix = "think", "Atualizando plano"
+                    elif "computer" in short_mcp or "click" in short_mcp or "type" in short_mcp:
+                        mapped_state, prefix = "run", "Interagindo na tela"
+                    else:
+                        mapped_state, prefix = "run", _clip(f"Usando {short_mcp}", 34)
+                else:
+                    mapped_state, prefix = "run", _clip(f"Usando {tname}" if tname else "Trabalhando", 34)
                 target = inp.get("file_path") or inp.get("path") or inp.get("description") or ""
                 if mapped_state in ("edit", "read") and target:
                     task = f"{prefix} {_short_path_name(target)}"
+                elif tname == "TodoWrite" and current_step:
+                    task = current_step
                 else:
                     task = prefix
                 state = mapped_state
                 last_kind = "tool_use"
             elif itype == "tool_result":
+                has_tool_result = True
                 tid = str(item.get("tool_use_id") or "")
                 active_subagents.discard(tid)
                 last_kind = "tool_result"
+                last_stop_reason = None
             elif itype == "thinking" and role == "assistant":
                 state = "think"
                 task = "Raciocinando"
                 last_kind = "thinking"
-            elif itype == "text" and role == "assistant":
-                last_kind = "text"
+            elif itype == "text":
+                if role == "assistant":
+                    last_kind = "text"
+                elif role == "user" and isinstance(item.get("text"), str):
+                    txt = item["text"].strip()
+                    if txt and not txt.startswith("<"):
+                        user_text = txt
+        if role == "user" and user_text and not has_tool_result:
+            if not title:
+                title = user_text.splitlines()[0]
+            last_kind = "user_prompt"
+            last_stop_reason = None
+            state = "think"
+            task = "Analisando pedido"
 
     subagents = len(active_subagents)
-    stop_reason = None
-    for line in reversed(lines):
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        msg = d.get("message")
-        if isinstance(msg, dict) and msg.get("role") == "assistant":
-            stop_reason = msg.get("stop_reason")
-            break
 
-    if age > 20 and state != "wait":
-        if stop_reason in ("end_turn", "stop_sequence") or last_kind == "text":
+    if state == "wait":
+        if age > 300:
             state = "idle"
             task = "Pronto · aguardando pedido"
-        elif age > 90:
+    elif last_stop_reason in ("end_turn", "stop_sequence"):
+        state = "idle"
+        task = "Pronto · aguardando pedido"
+    elif last_kind == "tool_use":
+        if not has_live_child and age > 45:
             state = "idle"
             task = "Sessão aberta"
-    elif last_kind == "tool_result" and age <= 15:
-        state = "think"
-        task = "Analisando resultado"
+    elif last_kind == "tool_result":
+        if age <= 25:
+            state = "think"
+            task = "Analisando resultado"
+        else:
+            state = "idle"
+            task = "Sessão aberta"
+    elif last_kind in ("user_prompt", "thinking"):
+        if age > 60:
+            state = "idle"
+            task = "Sessão aberta"
+    elif last_kind == "text" and age > 12:
+        state = "idle"
+        task = "Pronto · aguardando pedido"
 
-    if not project:
+    if _is_scratch_workspace(cwd_full) or _is_scratch_workspace(path.parent.name):
+        project = "Desktop"
+        cwd_full = ""
+    elif not project:
         raw_parent = path.parent.name.strip("-")
         parts = [x for x in raw_parent.split("-") if x and x not in ("home", "cambrith", "Projetos", "Documentos")]
         project = "-".join(parts[-2:]) if len(parts) >= 2 else (parts[-1] if parts else "Claude")
 
-    return state, task, subagents, project
+    meta_parts = [p for p in (model, _format_tokens(ctx_tokens)) if p]
+    focus = current_step or (task if state != "idle" else (title or task))
+    return {
+        "state": state,
+        "task": task,
+        "focus": focus[:64],
+        "subagents": subagents,
+        "project": project,
+        "title": title[:64],
+        "meta": " · ".join(meta_parts),
+        "session_id": path.stem,
+        "cwd": cwd_full,
+        "mtime": mtime,
+        "steps_done": steps_done,
+        "steps_total": steps_total,
+        "steps": steps,
+    }
 
 
 def _find_claude_session_file(claude_dir, resume_id="", project_dir=""):
@@ -268,14 +613,183 @@ def _find_claude_session_file(claude_dir, resume_id="", project_dir=""):
             files = sorted(cand.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
             if files:
                 return files[0]
-    all_files = sorted(proj_root.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
-    return all_files[0] if all_files else None
+    try:
+        dirs = sorted(
+            (Path(e.path) for e in os.scandir(proj_root) if e.is_dir()),
+            key=lambda d: d.stat().st_mtime,
+            reverse=True,
+        )[:10]
+    except OSError:
+        dirs = []
+    all_files = []
+    for d in dirs:
+        for f in d.glob("*.jsonl"):
+            try:
+                all_files.append((f.stat().st_mtime, f))
+            except OSError:
+                continue
+    all_files.sort(reverse=True)
+    return all_files[0][1] if all_files else None
 
 
-def _analyze_agy_transcript(agy_dir, now):
+def _active_agy_locks(agy_dir, limit=12):
+    pres_dir = agy_dir / "presence"
+    if not pres_dir.exists():
+        return set()
+    lock_files = []
+    try:
+        for e in os.scandir(pres_dir):
+            if e.name.endswith(".lock") and e.is_file():
+                try:
+                    lock_files.append((e.stat().st_mtime, Path(e.path)))
+                except OSError:
+                    continue
+    except OSError:
+        return set()
+    lock_files.sort(reverse=True)
+    locked = set()
+    for _, lp in lock_files[:limit]:
+        try:
+            mode = "rb+" if os.access(lp, os.W_OK) else "rb"
+            with lp.open(mode) as f:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                except BlockingIOError:
+                    locked.add(lp.stem)
+        except OSError:
+            continue
+    return locked
+
+
+def _parse_workspace_uri(raw_uris):
+    if not raw_uris:
+        return "", ""
+    try:
+        parsed = json.loads(raw_uris) if isinstance(raw_uris, str) else raw_uris
+    except ValueError:
+        return "", ""
+    if not isinstance(parsed, list) or not parsed:
+        return "", ""
+    first = str(parsed[0] or "").strip()
+    if not first:
+        return "", ""
+    if first.startswith("file://"):
+        path_str = urllib.parse.unquote(first[7:]).rstrip("/")
+    else:
+        path_str = urllib.parse.unquote(first).rstrip("/")
+    if not path_str or _is_scratch_workspace(path_str):
+        return "", ""
+    return path_str, _short_path_name(path_str)
+
+
+def _read_agy_summaries(agy_dir, limit=12):
+    db_path = agy_dir / "conversation_summaries.db"
+    if not db_path.exists():
+        return []
+    rows_out = []
+    running_subagents = {}
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.4)
+        try:
+            cur = conn.execute(
+                "SELECT conversation_id, title, step_count, last_modified_time, status, "
+                "workspace_uris, not_fully_idle, parent_conversation_id, killed "
+                "FROM conversation_summaries "
+                "ORDER BY last_modified_time DESC LIMIT ?",
+                (max(limit * 3, 24),),
+            )
+            full_rows = cur.fetchall()
+            has_ext = True
+        except sqlite3.OperationalError:
+            cur = conn.execute(
+                "SELECT conversation_id, title, step_count, last_modified_time, status "
+                "FROM conversation_summaries "
+                "ORDER BY last_modified_time DESC LIMIT ?",
+                (limit,),
+            )
+            full_rows = [(cid, title, steps, lm, status, "", 0, "", 0) for cid, title, steps, lm, status in cur.fetchall()]
+            has_ext = False
+
+        for row in full_rows:
+            cid, title, steps, lm, status, ws_uris, nfi, parent_cid, killed = row
+            if killed:
+                continue
+            is_running = str(status or "") == "CASCADE_RUN_STATUS_RUNNING" or (has_ext and bool(nfi))
+            pcid = str(parent_cid or "").strip()
+            if pcid:
+                if is_running:
+                    running_subagents[pcid] = running_subagents.get(pcid, 0) + 1
+                continue
+            ts = 0.0
+            if lm:
+                try:
+                    cleaned = re.sub(r"(\.\d{6})\d+", r"\1", str(lm).replace(" ", "T"))
+                    ts = datetime.fromisoformat(cleaned).timestamp()
+                except ValueError:
+                    ts = 0.0
+            cwd_str, proj_str = _parse_workspace_uri(ws_uris)
+            rows_out.append(
+                {
+                    "id": str(cid or ""),
+                    "title": str(title or "").strip(),
+                    "steps": int(steps or 0),
+                    "mtime": ts,
+                    "running": is_running,
+                    "cwd": cwd_str,
+                    "project": proj_str,
+                    "subagents": 0,
+                }
+            )
+        conn.close()
+    except sqlite3.Error:
+        pass
+    for item in rows_out:
+        item["subagents"] = running_subagents.get(item["id"], 0)
+    return rows_out[:limit]
+
+
+def _pick_agy_transcript(agy_dir, summaries, active_locks):
     brain = agy_dir / "brain"
     if not brain.exists():
-        return "idle", "IDE aberto", 0, "Antigravity"
+        return None, None
+    candidates = []
+    seen = set()
+
+    def add_cand(cid, sum_obj):
+        if not cid or cid in seen:
+            return
+        seen.add(cid)
+        p = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        if p.exists():
+            try:
+                candidates.append((p.stat().st_mtime, p, sum_obj))
+            except OSError:
+                pass
+
+    for s in summaries:
+        if s["running"]:
+            add_cand(s["id"], s)
+    for lid in active_locks:
+        matched = next((s for s in summaries if s["id"] == lid), None)
+        add_cand(lid, matched)
+    for s in summaries[:4]:
+        add_cand(s["id"], s)
+
+    if candidates:
+        # prioriza execução ativa; senão mais recente com lock ou mtime
+        running_cands = [c for c in candidates if c[2] and c[2]["running"]]
+        if running_cands:
+            running_cands.sort(key=lambda x: x[0], reverse=True)
+            return running_cands[0][1], running_cands[0][2]
+        locked_cands = [c for c in candidates if c[1].parent.parent.parent.name in active_locks]
+        if locked_cands:
+            locked_cands.sort(key=lambda x: x[0], reverse=True)
+            return locked_cands[0][1], locked_cands[0][2]
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        return candidates[0][1], candidates[0][2]
+
+    # fallback apenas quando não há DB (ex.: testes isolados)
     files = []
     for p in brain.glob("*/.system_generated/logs/transcript.jsonl"):
         try:
@@ -283,53 +797,172 @@ def _analyze_agy_transcript(agy_dir, now):
         except OSError:
             continue
     if not files:
-        return "idle", "IDE aberto", 0, "Antigravity"
+        return None, None
     files.sort(reverse=True)
-    mtime, latest = files[0]
-    age = max(0.0, now - mtime)
-    if age > 900:
-        return "idle", "Pronto no editor", 0, "Antigravity"
+    cid = files[0][1].parent.parent.parent.name
+    matched = next((s for s in summaries if s["id"] == cid), None)
+    return files[0][1], matched
 
-    lines, _ = _tail_lines(latest, max_bytes=24576)
+
+def _analyze_agy_transcript(agy_dir, now, summaries=None, active_locks=None):
+    summaries = summaries if summaries is not None else _read_agy_summaries(agy_dir, limit=8)
+    active_locks = active_locks if active_locks is not None else _active_agy_locks(agy_dir)
+
+    latest, matched_sum = _pick_agy_transcript(agy_dir, summaries, active_locks)
+    if not matched_sum and summaries:
+        matched_sum = next((s for s in summaries if s["running"]), None) or summaries[0]
+
+    if not latest:
+        title = matched_sum["title"] if matched_sum else ""
+        project = matched_sum["project"] if matched_sum else ""
+        cwd = matched_sum["cwd"] if matched_sum else ""
+        db_running = bool(matched_sum and matched_sum["running"])
+        meta = f"{matched_sum['steps']} passos" if matched_sum and matched_sum["steps"] > 0 else ""
+        state = "think" if db_running else "idle"
+        task = "Processando tarefa" if db_running else "IDE aberto"
+        return {
+            "state": state,
+            "task": task,
+            "focus": title or task,
+            "subagents": matched_sum["subagents"] if matched_sum else 0,
+            "project": project,
+            "cwd": cwd,
+            "title": title[:64],
+            "meta": meta,
+            "age": max(0.0, now - matched_sum["mtime"]) if matched_sum and matched_sum["mtime"] > 0 else 999999.0,
+            "steps_done": 0,
+            "steps_total": 0,
+            "steps": [],
+        }
+
+    lines, mtime = _tail_lines(latest, max_bytes=163840)
+    age = max(0.0, now - mtime) if mtime > 0 else 999999.0
+    title = matched_sum["title"] if matched_sum else ""
+    project = matched_sum["project"] if matched_sum else ""
+    cwd = matched_sum["cwd"] if matched_sum else ""
+    db_running = bool(matched_sum and matched_sum["running"])
+    db_subagents = matched_sum["subagents"] if matched_sum else 0
+
     state = "idle"
     task = "Pronto no editor"
     subagents = 0
-    project = ""
+    model = ""
+    ctx_tokens = 0
+    live_focus = ""
+    steps = []
+    steps_done = 0
+    steps_total = 0
+    current_step = ""
+    last_type = ""
+    had_tool_calls = False
 
     for line in lines:
         try:
             d = json.loads(line)
         except ValueError:
             continue
-        t = d.get("type") or ""
+        t = str(d.get("type") or "")
+        last_type = t
+        if isinstance(d.get("model"), str) and d["model"]:
+            model = _short_model(d["model"])
+        if d.get("input_tokens") or d.get("cache_read_tokens"):
+            tot = int(d.get("input_tokens") or 0) + int(d.get("cache_read_tokens") or 0)
+            if tot > 0:
+                ctx_tokens = tot
+
         if t == "USER_INPUT":
             state = "think"
             task = "Analisando pedido"
+            had_tool_calls = False
         elif t == "PLANNER_RESPONSE":
             tc = d.get("tool_calls") or d.get("toolCalls")
             if isinstance(tc, list) and tc:
+                had_tool_calls = True
                 for call in tc:
                     if not isinstance(call, dict):
                         continue
                     name = str(call.get("name") or "")
+                    args = _parse_agy_args(call)
                     if name == "invoke_subagent":
                         subagents += 1
+                    if name == "update_focus":
+                        f_val = _clean_json_str(args.get("focus"))
+                        if f_val:
+                            live_focus = str(f_val)
+                        continue
+                    if name == "update_steps":
+                        steps, steps_done, steps_total, current_step = _normalize_steps(args.get("steps"), title_key="title")
+                        continue
+
                     mapped_state, prefix = AGY_TOOL_MAP.get(name, ("run", f"Usando {name}" if name else "Trabalhando"))
                     state = mapped_state
-                    task = prefix
+                    if mapped_state in ("edit", "read"):
+                        target = args.get("Path") or args.get("AbsolutePath") or args.get("TargetFile") or args.get("DirectoryPath") or ""
+                        target_clean = _clean_json_str(target)
+                        if target_clean:
+                            task = f"{prefix} {_short_path_name(target_clean)}"
+                        elif name == "search_web" and args.get("query"):
+                            task = f"Pesquisando: {str(_clean_json_str(args.get('query')))[:28]}"
+                        else:
+                            task = prefix
+                    elif name == "run_command" and args.get("toolSummary"):
+                        task = _clip(_clean_json_str(args.get("toolSummary")), 42)
+                    elif name == "invoke_subagent" and args.get("Role"):
+                        task = f"Subagente: {_clip(_clean_json_str(args.get('Role')), 28)}"
+                    else:
+                        task = prefix
             else:
-                if age <= 12:
+                had_tool_calls = False
+                if db_running or age <= 12:
                     state = "think"
                     task = "Respondendo"
                 else:
                     state = "idle"
                     task = "Pronto no editor"
 
-    if age > 25 and state != "wait":
-        state = "idle"
-        task = "Pronto no editor"
+    total_subs = max(db_subagents, subagents if (db_running or age <= 45) else 0)
 
-    return state, task, subagents, project or "Antigravity"
+    if db_running:
+        if last_type in ("GENERIC", "USER_INPUT") or (state == "idle"):
+            state = "think"
+            task = current_step or live_focus or ("Analisando resultados" if last_type == "GENERIC" else "Analisando pedido")
+        elif last_type == "PLANNER_RESPONSE" and not had_tool_calls:
+            state = "think"
+            task = current_step or live_focus or "Respondendo"
+    else:
+        if state == "wait":
+            if age > 300:
+                state = "idle"
+                task = "Pronto no editor"
+        elif age > 25:
+            state = "idle"
+            task = "Pronto no editor"
+
+    if state == "wait":
+        focus = f"{task} · {title}" if title else task
+    elif state != "idle":
+        focus = current_step or live_focus or (task if task not in ("Trabalhando", "Pensando", "Respondendo") else "") or title or task
+    else:
+        focus = title or task
+
+    meta_parts = [p for p in (model, _format_tokens(ctx_tokens)) if p]
+    if not ctx_tokens and matched_sum and matched_sum["steps"] > 0:
+        meta_parts.append(f"{matched_sum['steps']} passos")
+
+    return {
+        "state": state,
+        "task": _clip(task, 46),
+        "focus": _clip(focus, 64),
+        "subagents": total_subs,
+        "project": project,
+        "cwd": cwd,
+        "title": _clip(title, 64),
+        "meta": " · ".join(meta_parts),
+        "age": age,
+        "steps_done": steps_done,
+        "steps_total": steps_total,
+        "steps": steps,
+    }
 
 
 def _analyze_codex_session(codex_dir, cwd, now):
@@ -381,20 +1014,208 @@ def _analyze_codex_session(codex_dir, cwd, now):
     return state, task, project
 
 
-def _latest_mtime(path):
+def _analyze_nod_session(nod_dir, now, midnight_ts=0.0):
+    empty = {
+        "has_sessions": False,
+        "state": "idle",
+        "task": "Aberto · pronto",
+        "title": "",
+        "meta": "",
+        "age": 999999.0,
+        "mtime": 0.0,
+        "recent": [],
+        "sessions_today": 0,
+    }
+    profiles_dir = nod_dir / "config" / "nod" / "profiles"
+    if not profiles_dir.exists():
+        return empty
+
+    sess_files = []
+    try:
+        for prof in os.scandir(profiles_dir):
+            if not prof.is_dir(follow_symlinks=False):
+                continue
+            sess_root = Path(prof.path) / "sessions"
+            if not sess_root.exists():
+                continue
+            for sdir in os.scandir(sess_root):
+                if not sdir.is_dir(follow_symlinks=False):
+                    continue
+                for jf in os.scandir(sdir.path):
+                    if jf.name.endswith(".jsonl") and jf.is_file():
+                        try:
+                            sess_files.append((jf.stat().st_mtime, Path(jf.path)))
+                        except OSError:
+                            continue
+    except OSError:
+        return empty
+
+    if not sess_files:
+        return empty
+
+    sess_files.sort(reverse=True)
+    sessions_today = sum(1 for mt, _ in sess_files if midnight_ts and mt >= midnight_ts)
+
+    def parse_file(path, mtime):
+        lines, _ = _tail_lines(path, max_bytes=32768)
+        age = max(0.0, now - mtime)
+        model = ""
+        title = ""
+        last_event = ""
+        last_tool = ""
+        for line in lines:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            t = d.get("type") or ""
+            ct = d.get("customType") or ""
+            if t == "model_change" and d.get("modelId"):
+                model = _short_model(d["modelId"])
+            elif t == "custom" and ct == "nod-request":
+                last_event = "request"
+            elif t == "message":
+                msg = d.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                role = msg.get("role")
+                content = msg.get("content")
+                if role == "user":
+                    last_event = "user"
+                    if isinstance(content, list):
+                        for item in content:
+                            if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                                first_ln = str(item["text"]).strip().splitlines()[0]
+                                if first_ln and not first_ln.startswith("<"):
+                                    title = _clip(first_ln, 56)
+                                break
+                    elif isinstance(content, str):
+                        first_ln = content.strip().splitlines()[0]
+                        if first_ln and not first_ln.startswith("<"):
+                            title = _clip(first_ln, 56)
+                elif role == "toolResult":
+                    last_event = "tool_result"
+                elif role == "assistant":
+                    stop = str(msg.get("stopReason") or msg.get("stop_reason") or "").strip()
+                    if stop == "toolUse" or (isinstance(content, list) and any(isinstance(x, dict) and x.get("type") == "toolCall" for x in content)):
+                        last_event = "tool_use"
+                        if isinstance(content, list):
+                            for item in content:
+                                if isinstance(item, dict) and item.get("type") == "toolCall":
+                                    last_tool = str(item.get("name") or item.get("toolName") or "").strip()
+                    elif stop in ("stop", "end_turn", "error", "aborted"):
+                        last_event = "done"
+                    elif isinstance(content, list) and any(isinstance(x, dict) and x.get("type") in ("thinking", "text") for x in content):
+                        last_event = "streaming"
+
+        if last_event == "done":
+            st, task = "idle", "Aberto · pronto"
+        elif last_event == "tool_use" and age <= 300:
+            st = "run"
+            task = f"Executando: {_clip(last_tool, 26)}" if last_tool else "Executando fluxo"
+        elif last_event in ("request", "user", "tool_result", "streaming") and age <= 180:
+            st, task = "think", "Processando fluxo"
+        else:
+            st, task = "idle", "Aberto · pronto"
+        return st, task, title, model, age
+
+    latest_mt, latest_path = sess_files[0]
+    st, task, title, model, age = parse_file(latest_path, latest_mt)
+
+    recent = []
+    for mt, p in sess_files[:3]:
+        rst, _, rtitle, rmodel, _ = parse_file(p, mt)
+        recent.append(
+            {
+                "id": "nod",
+                "agent": "Nod",
+                "mascot": "nod",
+                "title": rtitle or "Sessão Nod",
+                "project": "Fluxos",
+                "ago": _format_ago(now - mt),
+                "mtime": mt,
+                "running": rst != "idle",
+                "meta": rmodel,
+                "resume_cmd": "",
+                "cwd": "",
+            }
+        )
+
+    return {
+        "has_sessions": True,
+        "state": st,
+        "task": task,
+        "title": title,
+        "meta": model,
+        "age": age,
+        "mtime": latest_mt,
+        "recent": recent,
+        "sessions_today": sessions_today,
+    }
+
+
+def _shallow_latest_mtime(path, max_depth=2):
     best = 0.0
     if not path.exists():
         return best
-    try:
-        for p in path.rglob("*"):
-            if p.is_file():
+    stack = [(path, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        try:
+            for e in os.scandir(cur):
                 try:
-                    best = max(best, p.stat().st_mtime)
+                    best = max(best, e.stat().st_mtime)
                 except OSError:
-                    continue
-    except OSError:
-        pass
+                    pass
+                if depth < max_depth and e.is_dir(follow_symlinks=False):
+                    stack.append((Path(e.path), depth + 1))
+        except OSError:
+            continue
     return best
+
+
+def _build_entry(
+    agent_id,
+    key,
+    name,
+    mascot,
+    state,
+    project,
+    task,
+    priority,
+    uptime_min=0,
+    focus="",
+    title="",
+    meta="",
+    resume_cmd="",
+    cwd="",
+    subagents=0,
+    steps_done=0,
+    steps_total=0,
+    steps=None,
+):
+    return {
+        "id": agent_id,
+        "key": key,
+        "name": name,
+        "mascot": mascot,
+        "state": state,
+        "state_label": STATE_LABELS.get(state, "Ocioso"),
+        "project": project,
+        "task": task,
+        "focus": focus or title or task,
+        "title": title,
+        "meta": meta,
+        "resume_cmd": resume_cmd,
+        "cwd": cwd,
+        "subagents": int(subagents or 0),
+        "uptime_min": int(uptime_min or 0),
+        "priority": priority,
+        "steps_done": int(steps_done or 0),
+        "steps_total": int(steps_total or 0),
+        "steps": steps if isinstance(steps, list) else [],
+        "can_focus": agent_id in FOCUSABLE_AGENTS,
+    }
 
 
 def collect_agents(
@@ -416,20 +1237,97 @@ def collect_agents(
     if procs is None:
         procs, clk_tck = _read_proc_list()
 
+    proc_by_pid = {}
+    children_by_ppid = {}
+    for p in procs:
+        pid = int(p.get("pid") or 0)
+        ppid = int(p.get("ppid") or 0)
+        proc_by_pid[pid] = p
+        children_by_ppid.setdefault(ppid, []).append(p)
+
     cpu_cache = _load_cpu_cache(cpu_cache_path)
     prev_ticks = cpu_cache.get("ticks") or {}
-    dt = max(0.5, now - float(cpu_cache.get("ts") or now))
+    prev_streaks = cpu_cache.get("streaks") or {}
+    prev_ts = float(cpu_cache.get("ts") or 0.0)
+    raw_dt = now - prev_ts if prev_ts > 0 else 0.0
+    dt_valid = 0.2 <= raw_dt <= 30.0
+    dt = max(0.5, raw_dt) if dt_valid else 1.0
     new_ticks = {}
+    new_streaks = {}
 
-    def is_cpu_active(p, threshold_pct=2.0):
+    def tree_ticks(root_pid, exclude_gpu=True):
+        total = 0
+        visited = set()
+        queue = [int(root_pid)]
+        while queue:
+            cur = queue.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            pr = proc_by_pid.get(cur)
+            if pr:
+                cl = pr.get("cmdline") or ""
+                if exclude_gpu and cur != int(root_pid) and ("--type=gpu-process" in cl or "--type=crashpad" in cl):
+                    continue
+                total += int(pr.get("ticks") or 0)
+            for child in children_by_ppid.get(cur, ()):
+                cpid = int(child.get("pid") or 0)
+                if cpid not in visited:
+                    queue.append(cpid)
+        return total
+
+    def tree_has_child(root_pid, predicate):
+        visited = {int(root_pid)}
+        queue = list(children_by_ppid.get(int(root_pid), ()))
+        while queue:
+            ch = queue.pop()
+            if predicate(ch):
+                return True
+            cpid = int(ch.get("pid") or 0)
+            if cpid not in visited:
+                visited.add(cpid)
+                queue.extend(children_by_ppid.get(cpid, ()))
+        return False
+
+    def cpu_pct(p):
         pid_key = str(p["pid"])
         cur_t = int(p.get("ticks") or 0)
         new_ticks[pid_key] = cur_t
-        if pid_key not in prev_ticks:
-            return False
+        if not dt_valid or pid_key not in prev_ticks:
+            return 0.0
         delta = max(0, cur_t - int(prev_ticks[pid_key] or 0))
-        pct = (delta / max(1, clk_tck)) / dt * 100.0
-        return pct >= threshold_pct
+        return (delta / max(1, clk_tck)) / dt * 100.0
+
+    def is_cpu_active(p, threshold_pct=2.0):
+        return cpu_pct(p) >= threshold_pct
+
+    def tree_cpu_pct(root_pid, exclude_gpu=True):
+        pid_str = str(root_pid)
+        t_key = f"tree:{pid_str}"
+        cur_t = tree_ticks(root_pid, exclude_gpu=exclude_gpu)
+        new_ticks[t_key] = cur_t
+        new_ticks[pid_str] = int((proc_by_pid.get(int(root_pid)) or {}).get("ticks") or 0)
+        if not dt_valid:
+            return 0.0
+        ref_key = t_key if t_key in prev_ticks else (pid_str if pid_str in prev_ticks and not children_by_ppid.get(int(root_pid)) else None)
+        if not ref_key:
+            return 0.0
+        delta = max(0, cur_t - int(prev_ticks[ref_key] or 0))
+        return (delta / max(1, clk_tck)) / dt * 100.0
+
+    def is_tree_cpu_active(root_pid, threshold_pct=2.0, exclude_gpu=True):
+        return tree_cpu_pct(root_pid, exclude_gpu=exclude_gpu) >= threshold_pct
+
+    def is_sustained_cpu(key, pct, threshold_pct, min_streak=2, burst_pct=None):
+        if not dt_valid:
+            new_streaks[key] = 0
+            return False
+        if pct >= threshold_pct:
+            streak = int(prev_streaks.get(key) or 0) + 1
+            new_streaks[key] = streak
+            return streak >= min_streak or (burst_pct is not None and pct >= burst_pct)
+        new_streaks[key] = 0
+        return False
 
     # filtra helpers gráficos/wrappers
     clean = []
@@ -446,7 +1344,6 @@ def collect_agents(
             continue
         clean.append(p)
 
-    # agrupa por identidade sem repetição
     entries = {}
 
     def put_agent(key, item):
@@ -454,12 +1351,11 @@ def collect_agents(
         if not prev:
             entries[key] = item
             return
-        # prefere estado mais ativo sobre idle
         rank = {"wait": 5, "edit": 4, "run": 3, "read": 2, "think": 1, "idle": 0}
         if rank.get(item["state"], 0) > rank.get(prev["state"], 0):
             entries[key] = item
 
-    # 1) Claude Code + Claude Desktop (mesma entidade "claude" sem duplicata por projeto)
+    # 1) Claude Code + Claude Desktop
     claude_clis = []
     claude_desktop_proc = None
     for p in clean:
@@ -480,61 +1376,84 @@ def collect_agents(
             rid = (m_res or m_sid).group(1) if (m_res or m_sid) else ""
             proj_path = m_dir.group(1) if m_dir else (p.get("cwd") or "")
             sfile = _find_claude_session_file(claude_dir, resume_id=rid, project_dir=proj_path)
+            has_live_child = _has_active_cli_child(p["pid"], children_by_ppid)
             if sfile:
-                state, task, subs, proj_name = _analyze_claude_jsonl(sfile, now)
+                info = _analyze_claude_jsonl(sfile, now, has_live_child=has_live_child)
+                state, task, focus = info["state"], info["task"], info["focus"]
+                subs, proj_name = info["subagents"], info["project"]
+                title, meta, sid, cwd_full = info["title"], info["meta"], info["session_id"], info["cwd"]
+                steps_done, steps_total, steps = info["steps_done"], info["steps_total"], info["steps"]
             else:
-                state = "think" if is_cpu_active(p) else "idle"
+                state = "think" if (has_live_child or is_cpu_active(p, 8.0)) else "idle"
                 task = "Sessão ativa" if state != "idle" else "Pronto"
+                focus = task
                 subs = 0
-                proj_name = _short_path_name(proj_path) or "Claude"
-            if m_dir:
+                proj_name = "Desktop" if _is_scratch_workspace(proj_path) else (_short_path_name(proj_path) or "Claude")
+                title, meta, sid = "", "", rid
+                cwd_full = "" if _is_scratch_workspace(proj_path) else proj_path
+                steps_done, steps_total, steps = 0, 0, []
+            if m_dir and not _is_scratch_workspace(m_dir.group(1)):
                 proj_name = _short_path_name(m_dir.group(1))
-            if state == "idle" and is_cpu_active(p, 3.0):
-                state, task = "think", "Processando"
+            elif _is_scratch_workspace(proj_path):
+                proj_name = "Desktop"
+                cwd_full = ""
             k = f"claude:{proj_name.lower()}"
             put_agent(
                 k,
-                {
-                    "id": "claude",
-                    "key": k,
-                    "name": "Claude",
-                    "mascot": "claude",
-                    "state": state,
-                    "state_label": STATE_LABELS[state],
-                    "project": proj_name,
-                    "task": task,
-                    "subagents": subs,
-                    "uptime_min": p.get("uptime_min", 0),
-                    "priority": 1,
-                },
+                _build_entry(
+                    agent_id="claude",
+                    key=k,
+                    name="Claude",
+                    mascot="claude",
+                    state=state,
+                    project=proj_name,
+                    task=task,
+                    focus=focus,
+                    title=title,
+                    meta=meta,
+                    resume_cmd=f"claude --resume {sid}" if sid else "",
+                    cwd=cwd_full,
+                    subagents=subs,
+                    uptime_min=p.get("uptime_min", 0),
+                    priority=1,
+                    steps_done=steps_done,
+                    steps_total=steps_total,
+                    steps=steps,
+                ),
             )
-    elif claude_desktop_proc:
-        cpu_on = is_cpu_active(claude_desktop_proc, 3.0)
-        st = "think" if cpu_on else "idle"
+    elif claude_desktop_proc and is_sustained_cpu(
+        f"claude_desk:{claude_desktop_proc['pid']}",
+        tree_cpu_pct(claude_desktop_proc["pid"], exclude_gpu=True),
+        threshold_pct=12.0,
+        min_streak=2,
+        burst_pct=30.0,
+    ):
         put_agent(
             "claude:desktop",
-            {
-                "id": "claude",
-                "key": "claude:desktop",
-                "name": "Claude",
-                "mascot": "claude",
-                "state": st,
-                "state_label": STATE_LABELS[st],
-                "project": "Desktop",
-                "task": "Respondendo" if cpu_on else "Aberto · pronto",
-                "subagents": 0,
-                "uptime_min": claude_desktop_proc.get("uptime_min", 0),
-                "priority": 1,
-            },
+            _build_entry(
+                agent_id="claude",
+                key="claude:desktop",
+                name="Claude",
+                mascot="claude",
+                state="think",
+                project="Desktop",
+                task="Respondendo",
+                focus="Respondendo no aplicativo",
+                uptime_min=claude_desktop_proc.get("uptime_min", 0),
+                priority=1,
+            ),
         )
 
     # 2) Antigravity
+    has_agy_db = (agy_dir / "conversation_summaries.db").exists()
+    agy_summaries = _read_agy_summaries(agy_dir, limit=12)
+    agy_locks = _active_agy_locks(agy_dir)
     agy_proc = next(
         (
             p
             for p in clean
             if (p["comm"] in ("antigravity", "agy") or (p.get("argv") and Path(p["argv"][0]).name in ("antigravity", "agy")))
-            and "--" not in (p["argv"][1:2] or [""])[:1]
+            and (len(p.get("argv") or []) <= 1 or not str(p["argv"][1]).startswith("--"))
         ),
         None,
     )
@@ -544,27 +1463,47 @@ def collect_agents(
             None,
         )
     if agy_proc:
-        st, task, subs, proj = _analyze_agy_transcript(agy_dir, now)
-        if st == "idle" and is_cpu_active(agy_proc, 5.0):
-            st, task = "think", "Processando no editor"
-        put_agent(
-            "antigravity",
-            {
-                "id": "antigravity",
-                "key": "antigravity",
-                "name": "Antigravity",
-                "mascot": "antigravity",
-                "state": st,
-                "state_label": STATE_LABELS[st],
-                "project": proj,
-                "task": task,
-                "subagents": subs,
-                "uptime_min": agy_proc.get("uptime_min", 0),
-                "priority": 2,
-            },
+        agy_info = _analyze_agy_transcript(agy_dir, now, summaries=agy_summaries, active_locks=agy_locks)
+        st = agy_info["state"]
+        task = agy_info["task"]
+        focus = agy_info["focus"]
+        agy_cpu = False
+        if not has_agy_db and st == "idle":
+            agy_cpu = is_tree_cpu_active(agy_proc["pid"], 12.0, exclude_gpu=True)
+            if agy_cpu:
+                st, task = "think", "Processando no editor"
+                focus = agy_info["title"] or task
+        has_agy_ui = tree_has_child(
+            agy_proc["pid"],
+            lambda c: "--type=renderer" in (c.get("cmdline") or "") or "language_server" in (c.get("cmdline") or ""),
         )
+        if st != "idle" or agy_cpu or bool(agy_locks) or has_agy_ui or agy_info["age"] <= 7200:
+            put_agent(
+                "antigravity",
+                _build_entry(
+                    agent_id="antigravity",
+                    key="antigravity",
+                    name="Antigravity",
+                    mascot="antigravity",
+                    state=st,
+                    project=agy_info["project"],
+                    task=task,
+                    focus=focus,
+                    title=agy_info["title"],
+                    meta=agy_info["meta"],
+                    cwd=agy_info["cwd"],
+                    subagents=agy_info["subagents"],
+                    uptime_min=agy_proc.get("uptime_min", 0),
+                    priority=2,
+                    steps_done=agy_info["steps_done"],
+                    steps_total=agy_info["steps_total"],
+                    steps=agy_info["steps"],
+                ),
+            )
 
     # 3) Nod (io.n8n.Nod)
+    midnight_ts = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    nod_info = _analyze_nod_session(nod_dir, now, midnight_ts=midnight_ts)
     nod_proc = next(
         (
             p
@@ -576,26 +1515,41 @@ def collect_agents(
         None,
     )
     if nod_proc:
-        nod_active = is_cpu_active(nod_proc, 2.5)
-        st = "run" if nod_active else "idle"
-        put_agent(
-            "nod",
-            {
-                "id": "nod",
-                "key": "nod",
-                "name": "Nod",
-                "mascot": "nod",
-                "state": st,
-                "state_label": STATE_LABELS[st],
-                "project": "Fluxos",
-                "task": "Executando fluxo" if nod_active else "Aberto · pronto",
-                "subagents": 0,
-                "uptime_min": nod_proc.get("uptime_min", 0),
-                "priority": 3,
-            },
-        )
+        if nod_info["has_sessions"]:
+            st = nod_info["state"]
+            task = nod_info["task"]
+            nod_show = (st != "idle") or (nod_info["age"] <= 1800)
+            nod_title = nod_info["title"]
+            nod_meta = nod_info["meta"]
+        else:
+            nod_cpu = is_tree_cpu_active(nod_proc["pid"], 12.0, exclude_gpu=True)
+            prof_dir = nod_dir / "config" / "nod" / "profiles"
+            nod_recent = (now - _shallow_latest_mtime(prof_dir, max_depth=2)) <= 600 if prof_dir.exists() else False
+            st = "run" if nod_cpu else "idle"
+            task = "Executando fluxo" if nod_cpu else "Aberto · pronto"
+            nod_show = nod_cpu or nod_recent
+            nod_title = ""
+            nod_meta = ""
+        if nod_show:
+            put_agent(
+                "nod",
+                _build_entry(
+                    agent_id="nod",
+                    key="nod",
+                    name="Nod",
+                    mascot="nod",
+                    state=st,
+                    project="Fluxos",
+                    task=task,
+                    focus=nod_title if st != "idle" and nod_title else task,
+                    title=nod_title,
+                    meta=nod_meta,
+                    uptime_min=nod_proc.get("uptime_min", 0),
+                    priority=3,
+                ),
+            )
 
-    # 4) Minerva Dev + Free Claude Code CLIs ativos (ignora daemon fcc-server parado)
+    # 4) Minerva Dev + Free Claude Code CLIs ativos
     fcc_clis = ("fcc-claude", "fcc-codex", "fcc-dsh", "fcc-opencode", "fcc-aider", "fcc-cline", "fcc-grok", "fcc-hermes", "fcc-muse", "fcc-pi", "fcc-agy")
     mdev_procs = [
         p
@@ -605,60 +1559,64 @@ def collect_agents(
     ]
     for p in mdev_procs:
         cpu_on = is_cpu_active(p, 2.0)
-        proj = _short_path_name(p.get("cwd")) or "Minerva Dev"
+        cwd_p = "" if _is_scratch_workspace(p.get("cwd")) else (p.get("cwd") or "")
+        proj = _short_path_name(cwd_p) or "Minerva Dev"
         tool = Path(p["argv"][0]).name if p.get("argv") else "minerva_dev"
         st = "run" if cpu_on else "idle"
+        task = f"Rodando via {tool}" if cpu_on else f"Pronto ({tool})"
         put_agent(
             f"minerva_dev:{proj.lower()}",
-            {
-                "id": "minerva_dev",
-                "key": f"minerva_dev:{proj.lower()}",
-                "name": "Minerva Dev",
-                "mascot": "minerva_dev",
-                "state": st,
-                "state_label": STATE_LABELS[st],
-                "project": proj,
-                "task": f"Rodando via {tool}" if cpu_on else f"Pronto ({tool})",
-                "subagents": 0,
-                "uptime_min": p.get("uptime_min", 0),
-                "priority": 4,
-            },
+            _build_entry(
+                agent_id="minerva_dev",
+                key=f"minerva_dev:{proj.lower()}",
+                name="Minerva Dev",
+                mascot="minerva_dev",
+                state=st,
+                project=proj,
+                task=task,
+                focus=task,
+                cwd=cwd_p,
+                uptime_min=p.get("uptime_min", 0),
+                priority=4,
+            ),
         )
 
-    # 5) Minerva comum (só aparece se janela auren/minerva aberta OU backend com atividade real de CPU)
-    minerva_ui = next(
-        (
-            p
-            for p in clean
-            if "Auren IA" in p["cmdline"]
-            and "uvicorn" not in p["cmdline"]
-            and "jarvis serve" not in p["cmdline"]
-        ),
-        None,
+    # 5) Minerva comum
+    def _is_auren_ui_proc(proc):
+        argv = proc.get("argv") or []
+        if not argv:
+            return False
+        exe = Path(argv[0]).name.lower()
+        if not exe.startswith("python"):
+            return False
+        return any(a == "auren_app.py" or a.endswith("/auren_app.py") for a in argv[1:])
+
+    minerva_ui = next((p for p in clean if _is_auren_ui_proc(p)), None)
+    minerva_srv = next((p for p in clean if "jarvis serve" in p["cmdline"] or "open_webui.main:app" in p["cmdline"]), None)
+    srv_active = (
+        minerva_srv is not None
+        and minerva_srv.get("uptime_min", 0) >= 2
+        and is_sustained_cpu(f"minerva_srv:{minerva_srv['pid']}", cpu_pct(minerva_srv), threshold_pct=25.0, min_streak=2, burst_pct=45.0)
     )
-    minerva_srv = next(
-        (p for p in clean if "jarvis serve" in p["cmdline"] or "open_webui.main:app" in p["cmdline"]),
-        None,
-    )
-    if minerva_ui or (minerva_srv and is_cpu_active(minerva_srv, 4.0)):
+    if minerva_ui or srv_active:
         target = minerva_ui or minerva_srv
-        cpu_on = is_cpu_active(target, 2.5)
+        cpu_on = is_sustained_cpu(f"minerva:{target['pid']}", cpu_pct(target), threshold_pct=5.0, min_streak=2, burst_pct=20.0)
         st = "think" if cpu_on else "idle"
+        task = "Respondendo" if cpu_on else "Aberta · pronta"
         put_agent(
             "minerva",
-            {
-                "id": "minerva",
-                "key": "minerva",
-                "name": "Minerva",
-                "mascot": "minerva",
-                "state": st,
-                "state_label": STATE_LABELS[st],
-                "project": "Assistente",
-                "task": "Respondendo" if cpu_on else "Aberta · pronta",
-                "subagents": 0,
-                "uptime_min": target.get("uptime_min", 0),
-                "priority": 5,
-            },
+            _build_entry(
+                agent_id="minerva",
+                key="minerva",
+                name="Minerva",
+                mascot="minerva",
+                state=st,
+                project="Assistente",
+                task=task,
+                focus=task,
+                uptime_min=target.get("uptime_min", 0),
+                priority=5,
+            ),
         )
 
     # 6) Codex CLI
@@ -670,19 +1628,19 @@ def collect_agents(
                 st, task = "run", "Executando tarefa"
             put_agent(
                 f"codex:{proj.lower()}",
-                {
-                    "id": "codex",
-                    "key": f"codex:{proj.lower()}",
-                    "name": "Codex",
-                    "mascot": "codex",
-                    "state": st,
-                    "state_label": STATE_LABELS[st],
-                    "project": proj,
-                    "task": task,
-                    "subagents": 0,
-                    "uptime_min": p.get("uptime_min", 0),
-                    "priority": 6,
-                },
+                _build_entry(
+                    agent_id="codex",
+                    key=f"codex:{proj.lower()}",
+                    name="Codex",
+                    mascot="codex",
+                    state=st,
+                    project=proj,
+                    task=task,
+                    focus=task,
+                    cwd=p.get("cwd", ""),
+                    uptime_min=p.get("uptime_min", 0),
+                    priority=6,
+                ),
             )
 
     # 7) Gemini CLI
@@ -692,21 +1650,22 @@ def collect_agents(
             cpu_on = is_cpu_active(p, 2.0)
             proj = _short_path_name(p.get("cwd")) or "Gemini"
             st = "think" if cpu_on else "idle"
+            task = "Gerando resposta" if cpu_on else "Terminal pronto"
             put_agent(
                 f"gemini:{proj.lower()}",
-                {
-                    "id": "gemini",
-                    "key": f"gemini:{proj.lower()}",
-                    "name": "Gemini CLI",
-                    "mascot": "gemini",
-                    "state": st,
-                    "state_label": STATE_LABELS[st],
-                    "project": proj,
-                    "task": "Gerando resposta" if cpu_on else "Terminal pronto",
-                    "subagents": 0,
-                    "uptime_min": p.get("uptime_min", 0),
-                    "priority": 7,
-                },
+                _build_entry(
+                    agent_id="gemini",
+                    key=f"gemini:{proj.lower()}",
+                    name="Gemini CLI",
+                    mascot="gemini",
+                    state=st,
+                    project=proj,
+                    task=task,
+                    focus=task,
+                    cwd=p.get("cwd", ""),
+                    uptime_min=p.get("uptime_min", 0),
+                    priority=7,
+                ),
             )
 
     # 8) Outros agentes CLI/Desktop quando abertos interativamente
@@ -718,36 +1677,119 @@ def collect_agents(
             cpu_on = is_cpu_active(p, 2.0)
             proj = _short_path_name(p.get("cwd")) or label
             st = "run" if cpu_on else "idle"
+            task = "Trabalhando" if cpu_on else "Aberto · pronto"
             put_agent(
                 f"{argv0}:{proj.lower()}",
-                {
-                    "id": argv0,
-                    "key": f"{argv0}:{proj.lower()}",
-                    "name": label,
-                    "mascot": "generic",
-                    "state": st,
-                    "state_label": STATE_LABELS[st],
-                    "project": proj,
-                    "task": "Trabalhando" if cpu_on else "Aberto · pronto",
-                    "subagents": 0,
-                    "uptime_min": p.get("uptime_min", 0),
-                    "priority": 8,
-                },
+                _build_entry(
+                    agent_id=argv0,
+                    key=f"{argv0}:{proj.lower()}",
+                    name=label,
+                    mascot="generic",
+                    state=st,
+                    project=proj,
+                    task=task,
+                    focus=task,
+                    cwd=p.get("cwd", ""),
+                    uptime_min=p.get("uptime_min", 0),
+                    priority=8,
+                ),
             )
 
-    _save_cpu_cache(cpu_cache_path, now, new_ticks)
+    _save_cpu_cache(cpu_cache_path, now, new_ticks, new_streaks)
 
-    agents = sorted(entries.values(), key=lambda a: (a["priority"], a["state"] == "idle", a["name"], a["project"]))
+    agents = sorted(entries.values(), key=lambda a: (a["state"] == "idle", a["priority"], a["name"], a["project"]))
     waiting = sum(1 for a in agents if a["state"] == "wait")
+    working = sum(1 for a in agents if a["state"] not in ("idle", "wait"))
+    idle_count = sum(1 for a in agents if a["state"] == "idle")
+
+    sessions_today = nod_info.get("sessions_today", 0)
+
+    # Histórico recente unificado (Claude Code + Antigravity) com varredura rápida por mtime
+    recent = []
+    proj_root = claude_dir / "projects"
+    if proj_root.exists():
+        try:
+            proj_dirs = sorted(
+                (Path(e.path) for e in os.scandir(proj_root) if e.is_dir()),
+                key=lambda d: d.stat().st_mtime,
+                reverse=True,
+            )[:10]
+        except OSError:
+            proj_dirs = []
+        c_files = []
+        for pd in proj_dirs:
+            for p in pd.glob("*.jsonl"):
+                try:
+                    mt = p.stat().st_mtime
+                    if mt >= midnight_ts:
+                        sessions_today += 1
+                    c_files.append((mt, p))
+                except OSError:
+                    continue
+        c_files.sort(reverse=True)
+        for mtime, p in c_files[:4]:
+            info = _analyze_claude_jsonl(p, now)
+            recent.append(
+                {
+                    "id": "claude",
+                    "agent": "Claude",
+                    "mascot": "claude",
+                    "title": info["title"] or info["project"] or "Sessão Claude",
+                    "project": info["project"],
+                    "ago": _format_ago(now - mtime),
+                    "mtime": mtime,
+                    "running": info["state"] != "idle",
+                    "meta": info["meta"],
+                    "resume_cmd": f"claude --resume {info['session_id']}",
+                    "cwd": info["cwd"],
+                }
+            )
+
+    for s in agy_summaries:
+        if s["mtime"] >= midnight_ts:
+            sessions_today += 1
+    for s in agy_summaries[:4]:
+        recent.append(
+            {
+                "id": "antigravity",
+                "agent": "Antigravity",
+                "mascot": "antigravity",
+                "title": s["title"] or "Sessão Antigravity",
+                "project": s["project"],
+                "ago": _format_ago(now - s["mtime"]) if s["mtime"] > 0 else "",
+                "mtime": s["mtime"],
+                "running": s["running"],
+                "meta": f"{s['steps']} passos" if s["steps"] > 0 else "",
+                "resume_cmd": "",
+                "cwd": s["cwd"],
+            }
+        )
+    recent.extend(nod_info.get("recent", []))
+    recent.sort(key=lambda r: r.get("mtime", 0.0), reverse=True)
+    recent = recent[:5]
+
     return {
         "ok": True,
         "agents": agents,
+        "recent": recent,
         "total": len(agents),
         "waiting": waiting,
+        "launchers": _available_launchers(),
+        "summary": {
+            "sessions_today": sessions_today,
+            "working": working,
+            "waiting": waiting,
+            "idle": idle_count,
+            "ts": int(now),
+        },
     }
 
 
 def main():
+    args = sys.argv[1:]
+    if len(args) >= 2 and args[0] == "--launch":
+        print(json.dumps(launch_agent(args[1]), ensure_ascii=False))
+        return
     print(json.dumps(collect_agents(), ensure_ascii=False))
 
 

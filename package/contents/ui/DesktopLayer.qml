@@ -19,10 +19,48 @@ Item {
     // modo "Organizar": widgets mostram contorno e podem ser arrastados sem segurar
     property bool editMode: false
     onEditModeChanged: if (editMode) weatherOpen = false
-    // modo "Foco": escurece levemente a tela e esconde controles desnecessários
+    // modo "Foco": escurece levemente a tela, silencia notificações e esconde controles desnecessários
     property bool focusMode: false
-    onFocusModeChanged: if (focusMode) weatherOpen = false
-    function toggleFocus() { focusMode = !focusMode; }
+    property bool focusAutoEnabled: false
+    property bool focusDndActive: false
+    readonly property string focoScript: decodeURIComponent(Qt.resolvedUrl("../code/foco.py").toString().replace("file://", ""))
+
+    function syncSystemDnd(enable) {
+        if (wallpaper.isPreview)
+            return;
+        const want = !!enable && (cfg.FocusDoNotDisturb !== false);
+        if (want) {
+            runScript(focoScript, ["--enable", "--watch-plasma", "--reason", "Modo foco Pomodoro"], r => {
+                layer.focusDndActive = !!(r && r.ok && r.inhibited);
+                if (!layer.focusMode || layer.cfg.FocusDoNotDisturb === false)
+                    layer.syncSystemDnd(false);
+            });
+        } else {
+            runScript(focoScript, ["--disable"], r => {
+                layer.focusDndActive = false;
+                if (layer.focusMode && layer.cfg.FocusDoNotDisturb !== false)
+                    layer.syncSystemDnd(true);
+            });
+        }
+    }
+    function setFocusMode(enabled, fromAuto) {
+        const next = !!enabled;
+        focusAutoEnabled = next ? !!fromAuto : false;
+        if (focusMode !== next)
+            focusMode = next;
+    }
+    onFocusModeChanged: {
+        if (focusMode) {
+            weatherOpen = false;
+            if (typeof corner !== "undefined" && corner)
+                corner.panelOpen = false;
+            syncSystemDnd(true);
+        } else {
+            focusAutoEnabled = false;
+            syncSystemDnd(false);
+        }
+    }
+    function toggleFocus() { setFocusMode(!focusMode, false); }
 
     // detalhe flutuante do clima (aberto ao clicar na pílula do relógio)
     property bool weatherOpen: false
@@ -34,6 +72,10 @@ Item {
     function openClockSettings() {
         weatherOpen = false;
         corner.openPanelAt("relogio");
+    }
+    function openPomodoroSettings() {
+        weatherOpen = false;
+        corner.openPanelAt("foco");
     }
 
     // linhas-guia exibidas enquanto um widget é arrastado (-1 = escondida)
@@ -64,14 +106,37 @@ Item {
     readonly property int safeBottom: 84
     readonly property int safeSide: 40
 
-    // ---------- Pomodoro ----------
+    // ---------- Pomodoro (contagem precisa por timestamp, sem drift) ----------
     property string pomoPhase: "focus"   // "focus", "short", "long"
     property bool pomoRunning: false
     property int pomoCompleted: 0
     property string pomoNotice: ""
     property int pomoTotalSeconds: 1500
     property int pomoSecondsLeft: 1500
+    property double pomoEndTimeMs: 0
+    property int pomoRemainingMs: 1500000
+    readonly property real pomoProgress: pomoTotalSeconds > 0
+        ? Math.max(0, Math.min(1, 1 - pomoRemainingMs / (pomoTotalSeconds * 1000))) : 0
+    readonly property string pomoPresetKey: {
+        const f = Number(cfg.PomodoroFocusMin) || 25;
+        const s = Number(cfg.PomodoroShortMin) || 5;
+        if (f === 25 && s === 5) return "25/5";
+        if (f === 50 && s === 10) return "50/10";
+        if (f === 52 && s === 17) return "52/17";
+        return "custom";
+    }
 
+    function haltMusicForPomodoro() {
+        saveResume();
+        if (sleepMode !== 0)
+            setSleep(0);
+        if (music.playing || music.bass > 0) {
+            music.playing = false;
+            music.bass = 0;
+        }
+        music.command("haltForFocus");
+        pushMprisState();
+    }
     function pomoPhaseDuration(phase) {
         if (phase === "short") return Math.max(1, Number(cfg.PomodoroShortMin) || 5) * 60;
         if (phase === "long") return Math.max(1, Number(cfg.PomodoroLongMin) || 15) * 60;
@@ -80,31 +145,120 @@ Item {
     function pomoApplyConfig() {
         if (!pomoRunning) {
             pomoTotalSeconds = pomoPhaseDuration(pomoPhase);
+            pomoRemainingMs = pomoTotalSeconds * 1000;
             pomoSecondsLeft = pomoTotalSeconds;
+            pomoEndTimeMs = 0;
         }
     }
     function pomoSetPhase(phase, notice) {
         pomoPhase = phase;
         pomoTotalSeconds = pomoPhaseDuration(phase);
+        pomoRemainingMs = pomoTotalSeconds * 1000;
         pomoSecondsLeft = pomoTotalSeconds;
+        pomoEndTimeMs = 0;
         pomoNotice = notice || "";
     }
-    function pomoToggle() {
+    function pomoApplyPreset(focusMin, shortMin, longMin) {
+        if (pomoRunning)
+            pomoPause();
+        wallpaper.setConfig("PomodoroFocusMin", focusMin);
+        wallpaper.setConfig("PomodoroShortMin", shortMin);
+        wallpaper.setConfig("PomodoroLongMin", longMin);
+        pomoPhase = "focus";
+        pomoTotalSeconds = focusMin * 60;
+        pomoRemainingMs = pomoTotalSeconds * 1000;
+        pomoSecondsLeft = pomoTotalSeconds;
+        pomoEndTimeMs = 0;
         pomoNotice = "";
-        pomoRunning = !pomoRunning;
+    }
+    function playPomoSound(kind) {
+        const style = cfg.PomodoroSoundStyle || "sino";
+        const vol = Math.max(0.1, Math.min(1, (Number(cfg.PomodoroSoundVolume) || 70) / 100));
+        music.command("pomoSound", { kind: kind, style: style, volume: vol });
+    }
+    function testPomoSound(kind) {
+        playPomoSound(kind);
+    }
+    function pomoResetCycles() {
+        pomoCompleted = 0;
+    }
+    function pomoStart(opts) {
+        pomoNotice = "";
+        haltMusicForPomodoro();
+        if (pomoRemainingMs <= 0) {
+            pomoTotalSeconds = pomoPhaseDuration(pomoPhase);
+            pomoRemainingMs = pomoTotalSeconds * 1000;
+        }
+        pomoEndTimeMs = Date.now() + pomoRemainingMs;
+        pomoRunning = true;
+        if (!(opts && opts.silent) && cfg.PomodoroSoundStart !== false)
+            playPomoSound("start");
+        if (pomoPhase === "focus") {
+            if (cfg.PomodoroAutoFocusMode !== false)
+                setFocusMode(true, true);
+        } else if (focusAutoEnabled) {
+            setFocusMode(false, false);
+        }
+        sendSettings();
+    }
+    function pomoPause() {
+        if (pomoRunning && pomoEndTimeMs > 0) {
+            pomoRemainingMs = Math.max(0, Math.round(pomoEndTimeMs - Date.now()));
+            pomoSecondsLeft = Math.ceil(pomoRemainingMs / 1000);
+        }
+        pomoRunning = false;
+        pomoEndTimeMs = 0;
+        if (focusMode)
+            setFocusMode(false, false);
+        sendSettings();
+    }
+    function pomoToggle() {
+        if (pomoRunning) pomoPause();
+        else pomoStart();
     }
     function pomoReset() {
         pomoRunning = false;
+        pomoEndTimeMs = 0;
+        if (focusMode)
+            setFocusMode(false, false);
         pomoSetPhase(pomoPhase, "");
+        sendSettings();
     }
     function pomoSkip() {
         pomoRunning = false;
+        pomoEndTimeMs = 0;
+        if (focusMode)
+            setFocusMode(false, false);
         if (pomoPhase === "focus") {
             const nextP = ((pomoCompleted % 4) === 3) ? "long" : "short";
             pomoSetPhase(nextP, "");
         } else {
             pomoSetPhase("focus", "");
         }
+        sendSettings();
+    }
+    function pomoFinishPhase() {
+        const wasFocus = (pomoPhase === "focus");
+        pomoRunning = false;
+        pomoEndTimeMs = 0;
+        pomoRemainingMs = 0;
+        pomoSecondsLeft = 0;
+        if (focusMode)
+            setFocusMode(false, false);
+        if (cfg.PomodoroSoundEnd !== false)
+            playPomoSound(wasFocus ? "end_focus" : "end_break");
+        if (wasFocus) {
+            pomoCompleted = pomoCompleted + 1;
+            const nextP = (pomoCompleted % 4 === 0) ? "long" : "short";
+            pomoSetPhase(nextP, nextP === "long" ? "Foco concluído · pausa longa pronta" : "Foco concluído · pausa curta pronta");
+            if (!!cfg.PomodoroAutoBreak)
+                pomoStart({ silent: true });
+        } else {
+            pomoSetPhase("focus", "Pausa concluída · pronto para focar");
+            if (!!cfg.PomodoroAutoFocus)
+                pomoStart({ silent: true });
+        }
+        sendSettings();
     }
     function pomoFmt(secs) {
         const s = Math.max(0, Math.floor(secs));
@@ -112,24 +266,19 @@ Item {
     }
     Timer {
         id: pomoTimer
-        interval: 1000
+        interval: 250
         repeat: true
         running: layer.pomoRunning
         onTriggered: {
-            if (layer.pomoSecondsLeft > 1) {
-                layer.pomoSecondsLeft -= 1;
+            if (layer.pomoEndTimeMs <= 0)
                 return;
-            }
-            layer.pomoRunning = false;
-            layer.pomoSecondsLeft = 0;
-            layer.music.command("chime");
-            if (layer.pomoPhase === "focus") {
-                layer.pomoCompleted = layer.pomoCompleted + 1;
-                const nextP = (layer.pomoCompleted % 4 === 0) ? "long" : "short";
-                layer.pomoSetPhase(nextP, nextP === "long" ? "Foco concluído · pausa longa pronta" : "Foco concluído · pausa curta pronta");
-            } else {
-                layer.pomoSetPhase("focus", "Pausa concluída · pronto para focar");
-            }
+            const remMs = Math.max(0, Math.round(layer.pomoEndTimeMs - Date.now()));
+            layer.pomoRemainingMs = remMs;
+            const secs = Math.ceil(remMs / 1000);
+            if (secs !== layer.pomoSecondsLeft)
+                layer.pomoSecondsLeft = secs;
+            if (remMs <= 0)
+                layer.pomoFinishPhase();
         }
     }
 
@@ -223,6 +372,7 @@ Item {
 
     // executa um script Python local e entrega o JSON da última linha para todos os chamadores pendentes
     property var toolCallbacks: ({})
+    property var toolStartedAt: ({})
     readonly property string toolScript: decodeURIComponent(Qt.resolvedUrl("../code/organizar.py").toString().replace("file://", ""))
     readonly property string sistemaScript: decodeURIComponent(Qt.resolvedUrl("../code/sistema.py").toString().replace("file://", ""))
     readonly property string agentesScript: decodeURIComponent(Qt.resolvedUrl("../code/agentes.py").toString().replace("file://", ""))
@@ -230,9 +380,17 @@ Item {
 
     function runScript(scriptPath, args, callback) {
         const cmd = ["python3", "-I", scriptPath].concat(args).map(shellQuote).join(" ");
+        const nowMs = Date.now();
+        if (toolCallbacks[cmd] && (nowMs - (toolStartedAt[cmd] || 0)) > 20000) {
+            toolExec.disconnectSource(cmd);
+            delete toolCallbacks[cmd];
+            delete toolStartedAt[cmd];
+        }
         const first = !toolCallbacks[cmd];
-        if (first)
+        if (first) {
             toolCallbacks[cmd] = [];
+            toolStartedAt[cmd] = nowMs;
+        }
         if (callback)
             toolCallbacks[cmd].push(callback);
         if (first)
@@ -250,6 +408,7 @@ Item {
             disconnectSource(source);
             const cbs = layer.toolCallbacks[source] || [];
             delete layer.toolCallbacks[source];
+            delete layer.toolStartedAt[source];
             const lines = String(data["stdout"] || "").trim().split("\n");
             let r = null;
             try { r = JSON.parse(lines[lines.length - 1]); } catch (e) {}
@@ -492,20 +651,65 @@ Item {
 
     // ---------- estúdio de agentes de IA ----------
     property var agentsList: []
+    property var agentsRecent: []
     property int agentsWaiting: 0
-    function fetchAgents() {
-        runScript(agentesScript, [], r => {
+    property var agentsLaunchers: []
+    property var agentsSummary: ({ sessions_today: 0, working: 0, waiting: 0, idle: 0 })
+    property bool agentsInFlight: false
+    property string agentsActiveCmd: ""
+
+    P5Support.DataSource {
+        id: agentsExec
+        engine: "executable"
+        connectedSources: []
+        onNewData: (source, data) => {
+            agentsWatchdog.stop();
+            disconnectSource(source);
+            layer.agentsInFlight = false;
+            const lines = String(data["stdout"] || "").trim().split("\n").filter(Boolean);
+            let r = null;
+            if (lines.length > 0) {
+                try { r = JSON.parse(lines[lines.length - 1]); } catch (e) {}
+            }
             if (!r || !r.ok) return;
             layer.agentsList = Array.isArray(r.agents) ? r.agents : [];
+            layer.agentsRecent = Array.isArray(r.recent) ? r.recent : [];
             layer.agentsWaiting = Number(r.waiting || 0);
-        });
+            layer.agentsLaunchers = Array.isArray(r.launchers) ? r.launchers : [];
+            if (r.summary && typeof r.summary === "object")
+                layer.agentsSummary = r.summary;
+        }
+    }
+    Timer {
+        id: agentsWatchdog
+        interval: 8000
+        onTriggered: {
+            if (layer.agentsActiveCmd)
+                agentsExec.disconnectSource(layer.agentsActiveCmd);
+            layer.agentsInFlight = false;
+        }
+    }
+    function fetchAgents() {
+        if (agentsInFlight || wallpaper.isPreview)
+            return;
+        agentsInFlight = true;
+        agentsActiveCmd = ["python3", "-I", agentesScript].map(shellQuote).join(" ");
+        agentsWatchdog.restart();
+        agentsExec.connectSource(agentsActiveCmd);
+    }
+    function openOrFocusAgent(agentId) {
+        if (!agentId)
+            return;
+        if (wallpaper.activateAgentWindow && wallpaper.activateAgentWindow(agentId))
+            return;
+        runScript(agentesScript, ["--launch", String(agentId)], () => Qt.callLater(layer.fetchAgents));
     }
     Timer {
         id: agentsTimer
-        interval: 3000
+        interval: layer.wallpaper.desktopVisible ? 2500 : 15000
         repeat: true
         triggeredOnStart: true
-        running: !!layer.cfg.ShowAgents && !!layer.wallpaper.desktopVisible && !layer.wallpaper.isPreview
+        running: !!layer.cfg.ShowAgents && !layer.wallpaper.isPreview
         onTriggered: layer.fetchAgents()
     }
 
@@ -607,6 +811,54 @@ Item {
 
     property bool measuring: false
     property int lyricsCheckedFor: -1
+    property bool lyricsBusy: false
+    property string lyricsStatus: ""
+    function fetchLyricsNow(force) {
+        if (lyricsBusy || !libraryRoot)
+            return;
+        lyricsBusy = true;
+        lyricsStatus = "Buscando letras oficiais no LRCLIB…";
+        const args = ["letras", libraryRoot];
+        if (force)
+            args.push("--forcar");
+        runTool(args, r => {
+            layer.lyricsBusy = false;
+            if (!r || !r.ok) {
+                layer.lyricsStatus = (r && r.erro) || "Não foi possível buscar letras agora";
+                return;
+            }
+            if (r.letras > 0) {
+                layer.lyricsStatus = `${r.letras} ${r.letras === 1 ? "letra sincronizada salva" : "letras sincronizadas salvas"}`;
+                layer.metaCache = {};
+                layer.readMeta(layer.music.url);
+            } else {
+                layer.lyricsStatus = r.verificadas > 0
+                    ? "Nenhuma letra sincronizada nova encontrada"
+                    : "Todas as faixas já possuem letra";
+            }
+        });
+    }
+    function fetchTrackLyrics() {
+        const t = tracksByUrl[music.url];
+        if (!t || lyricsBusy)
+            return;
+        lyricsBusy = true;
+        lyricsStatus = "Buscando letra oficial da faixa…";
+        runTool(["buscar-letra", t.path, "--forcar"], r => {
+            layer.lyricsBusy = false;
+            if (!r || !r.ok) {
+                layer.lyricsStatus = (r && r.erro) || "Não foi possível buscar a letra";
+                return;
+            }
+            if (r.encontrada) {
+                layer.lyricsStatus = "Letra oficial atualizada (LRCLIB)";
+                delete layer.metaCache[t.url];
+                layer.readMeta(t.url);
+            } else {
+                layer.lyricsStatus = "Letra sincronizada não encontrada no LRCLIB";
+            }
+        });
+    }
     function afterScan(list) {
         if (!measuring && list.some(t => t.lufs === null || t.lufs === undefined)) {
             measuring = true;
@@ -621,15 +873,98 @@ Item {
     }
 
     function parseLrc(text) {
-        const out = [];
-        for (const line of String(text || "").split(/\r?\n/)) {
+        const rawLines = String(text || "").split(/\r?\n/);
+        let offsetSec = 0;
+        const rawEntries = [];
+
+        for (const rawLine of rawLines) {
+            const offM = rawLine.match(/^\s*\[offset\s*:\s*([+-]?\d+)\s*\]/i);
+            if (offM) {
+                offsetSec = parseInt(offM[1], 10) / 1000.0;
+                continue;
+            }
             const re = /\[(\d+):(\d+(?:\.\d+)?)\]/g;
-            const words = line.replace(/\[[^\]]*\]/g, "").trim();
+            const stamps = [];
             let m;
-            while ((m = re.exec(line)) !== null)
-                out.push({ t: parseInt(m[1]) * 60 + parseFloat(m[2]), text: words });
+            while ((m = re.exec(rawLine)) !== null)
+                stamps.push(parseInt(m[1], 10) * 60 + parseFloat(m[2]));
+            if (!stamps.length)
+                continue;
+
+            const bodyRaw = rawLine.replace(/\[[^\]]*\]/g, "").trim();
+            const wordRe = /<(\d+):(\d+(?:\.\d+)?)>/g;
+            const hasWordTags = wordRe.test(bodyRaw);
+            const cleanText = bodyRaw.replace(/<\d+:\d+(?:\.\d+)?>/g, "").replace(/\s+/g, " ").trim();
+            const low = cleanText.toLowerCase();
+            const isBreak = cleanText === "" || low === "♪" || low === "..." || low === "instrumental" || low === "[instrumental]";
+
+            let parsedWords = null;
+            if (hasWordTags && !isBreak) {
+                wordRe.lastIndex = 0;
+                const matches = [];
+                let wm;
+                while ((wm = wordRe.exec(bodyRaw)) !== null)
+                    matches.push({ idx: wm.index, len: wm[0].length, t: parseInt(wm[1], 10) * 60 + parseFloat(wm[2]) });
+                if (matches.length > 0) {
+                    parsedWords = [];
+                    for (let k = 0; k < matches.length; k++) {
+                        const startPos = matches[k].idx + matches[k].len;
+                        const endPos = (k + 1 < matches.length) ? matches[k + 1].idx : bodyRaw.length;
+                        const wTxt = bodyRaw.slice(startPos, endPos).replace(/\s+/g, " ").trim();
+                        if (wTxt !== "")
+                            parsedWords.push({ t: Math.max(0, matches[k].t - offsetSec), text: wTxt });
+                    }
+                    if (!parsedWords.length)
+                        parsedWords = null;
+                }
+            }
+
+            for (const st of stamps) {
+                const adj = Math.max(0, st - offsetSec);
+                rawEntries.push({
+                    t: adj,
+                    text: isBreak ? "" : cleanText,
+                    isBreak: isBreak,
+                    words: parsedWords && stamps.length === 1 ? parsedWords : null
+                });
+            }
         }
-        return out.sort((a, b) => a.t - b.t);
+
+        rawEntries.sort((a, b) => a.t - b.t);
+
+        // calcula fim natural de cada frase e preserva pausas instrumentais
+        const sung = [];
+        for (let i = 0; i < rawEntries.length; i++) {
+            const cur = rawEntries[i];
+            if (cur.isBreak)
+                continue;
+            const next = (i + 1 < rawEntries.length) ? rawEntries[i + 1] : null;
+            let endT;
+            if (!next) {
+                endT = cur.t + Math.max(3.5, Math.min(9.0, cur.text.length * 0.09));
+            } else if (next.isBreak) {
+                endT = Math.max(cur.t + 0.6, next.t);
+            } else {
+                const gap = next.t - cur.t;
+                if (gap > 8.5)
+                    endT = cur.t + Math.min(gap - 2.0, Math.max(3.2, Math.min(8.0, cur.text.length * 0.085)));
+                else
+                    endT = Math.max(cur.t + 0.6, next.t);
+            }
+
+            let words = cur.words;
+            if (words && words.length > 0) {
+                const outW = [];
+                for (let w = 0; w < words.length; w++) {
+                    const wt = words[w].t;
+                    const wEnd = (w + 1 < words.length) ? Math.max(wt + 0.08, words[w + 1].t) : Math.max(wt + 0.25, endT);
+                    outW.push({ t: wt, end: wEnd, text: words[w].text });
+                }
+                words = outW;
+            }
+            sung.push({ t: cur.t, end: endT, text: cur.text, words: words });
+        }
+        return sung;
     }
 
     // retomar de onde parou
@@ -699,9 +1034,43 @@ Item {
     function clearQueue() { music.command("clearQueue"); }
     function playQueueIndex(idx) { music.command("playQueueIndex", idx); }
 
+    property var pendingPlaylistAction: null
+
     function nextPlaylist() {
         const all = [""].concat(favoriteCount > 0 ? ["__favoritas__"] : []).concat(playlistNames);
         wallpaper.setConfig("MusicPlaylist", all[(all.indexOf(activeList) + 1) % all.length]);
+    }
+    function selectPlaylist(listName, keepCurrent) {
+        const target = String(listName || "");
+        if (target === activeList)
+            return;
+        pendingPlaylistAction = keepCurrent ? { keepCurrent: true } : null;
+        wallpaper.setConfig("MusicPlaylist", target);
+    }
+    function playPlaylist(listName) {
+        const target = String(listName || "");
+        if (target === activeList) {
+            music.command("playFromPlaylist");
+            return;
+        }
+        pendingPlaylistAction = { startPlaying: true };
+        wallpaper.setConfig("MusicPlaylist", target);
+    }
+    function playTrack(url, listName) {
+        const target = listName !== undefined ? String(listName || "") : activeList;
+        if (target === activeList) {
+            const p = trackPayload(url);
+            if (p)
+                music.command("playUrl", p);
+            return;
+        }
+        pendingPlaylistAction = { playUrl: url };
+        wallpaper.setConfig("MusicPlaylist", target);
+    }
+    function playSolo(url) {
+        const p = trackPayload(url);
+        if (p)
+            music.command("playUrl", p);
     }
 
     function trackInfo(name) {
@@ -716,8 +1085,12 @@ Item {
             const full = tracksByUrl[t.fileUrl];
             list.push({ url: t.fileUrl, name: t.fileBaseName, lufs: full && typeof full.lufs === "number" ? full.lufs : null });
         }
-        player.run(`wp.setPlaylist(${JSON.stringify(list)})`);
-        if (!resumeDone && music.ready && list.length) {
+        if (!music.ready)
+            return;
+        const opts = pendingPlaylistAction || {};
+        pendingPlaylistAction = null;
+        player.run(`wp.setPlaylist(${JSON.stringify(list)}, ${JSON.stringify(opts)})`);
+        if (!resumeDone && list.length) {
             resumeDone = true;
             if (cfg.ResumePlayback && cfg.LastTrack && !cfg.AutoplayMusic)
                 music.command("cue", { url: cfg.LastTrack, pos: cfg.LastPos });
@@ -746,7 +1119,10 @@ Item {
             eqEnabled: !!cfg.EqEnabled,
             eqBands: parsedEqBands(),
             accent: String(theme.accent),
-            visible: wallpaper.desktopVisible
+            visible: wallpaper.desktopVisible,
+            pomodoroActive: (typeof player !== "undefined" && player && player.cardMode === "pomodoro") || layer.pomoRunning,
+            pomoSoundStyle: cfg.PomodoroSoundStyle || "sino",
+            pomoSoundVolume: Math.max(0.1, Math.min(1, (Number(cfg.PomodoroSoundVolume) || 70) / 100))
         })})`);
     }
 
@@ -760,6 +1136,8 @@ Item {
             }
             if (key === "PomodoroFocusMin" || key === "PomodoroShortMin" || key === "PomodoroLongMin")
                 layer.pomoApplyConfig();
+            if (key === "FocusDoNotDisturb" && layer.focusMode)
+                layer.syncSystemDnd(!!value);
             if (key === "ClockShowWeather" || key === "WeatherCity")
                 weatherDebounce.restart();
             if (key === "MprisEnabled") {
@@ -777,6 +1155,9 @@ Item {
             if (!layer.wallpaper.desktopVisible) {
                 layer.editMode = false;
                 layer.weatherOpen = false;
+            } else if (layer.cfg.ShowAgents && !layer.wallpaper.isPreview) {
+                layer.fetchAgents();
+                agentsTimer.restart();
             }
         }
     }
@@ -949,6 +1330,12 @@ Item {
     function shellQuote(s) {
         return "'" + String(s).replace(/'/g, "'\\''") + "'";
     }
+    function coverCacheUrl(url) {
+        if (!url)
+            return "";
+        const base = StandardPaths.writableLocation(StandardPaths.GenericCacheLocation).toString().replace("file://", "");
+        return "file://" + base + "/cambrith-wallpaper/capas/" + Qt.md5(url) + ".jpg";
+    }
     function readMeta(url) {
         music.cover = "";
         music.coverColor = "";
@@ -965,8 +1352,7 @@ Item {
             return;
         }
         const file = decodeURIComponent(url.replace("file://", ""));
-        const out = (StandardPaths.writableLocation(StandardPaths.GenericCacheLocation).toString().replace("file://", "")
-                     + "/cambrith-wallpaper/capas/" + Qt.md5(url) + ".jpg");
+        const out = coverCacheUrl(url).replace("file://", "");
         const cmd = ["sh", coverScript, file, out].map(shellQuote).join(" ");
         metaExec.pending[cmd] = url;
         metaExec.connectSource(cmd);
@@ -1062,6 +1448,10 @@ Item {
         }
     }
     Component.onDestruction: {
+        pomoRunning = false;
+        pomoEndTimeMs = 0;
+        if (focusMode || focusDndActive)
+            syncSystemDnd(false);
         mprisDestroyed = true;
         saveResume();
         stopMpris();
@@ -1127,5 +1517,6 @@ Item {
     CornerControls {
         id: corner
         host: layer
+        z: 100
     }
 }

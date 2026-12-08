@@ -128,6 +128,10 @@ WallpaperItem {
         screenGeometry: main.parent?.screenGeometry ?? null
     }
 
+    function activateAgentWindow(agentId) {
+        return windows.activateAgentWindow(agentId);
+    }
+
     // ---------- ajustes ----------
     // grava um ajuste (vale na hora; o arquivo é gravado logo depois de parar de mexer)
     function setConfig(key, value) {
@@ -182,7 +186,7 @@ WallpaperItem {
         },
         PlasmaCore.Action {
             text: main.widgets?.focusMode ? "Sair do modo foco" : "Modo foco"
-            icon.name: "view-private-symbolic"
+            icon.name: main.widgets?.focusMode ? "notifications-disabled-symbolic" : "crosshairs-symbolic"
             onTriggered: if (main.widgets) main.widgets.toggleFocus()
         },
         PlasmaCore.Action {

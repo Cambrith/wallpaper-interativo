@@ -181,28 +181,85 @@ Movable {
                 Rectangle {
                     id: batPill
                     visible: sw.s.bat !== null && sw.s.bat >= 0
+                    readonly property bool charging: sw.s.batStatus === "Charging"
+                    readonly property bool low: sw.s.batStatus === "Discharging" && (sw.s.bat ?? 100) <= 20
                     Layout.preferredWidth: batRow.implicitWidth + 14
                     Layout.preferredHeight: 20
                     radius: 10
-                    color: Qt.rgba(1, 1, 1, 0.06)
+                    color: charging ? Qt.rgba(0.36, 0.90, 0.60, 0.14) : Qt.rgba(1, 1, 1, 0.06)
                     border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.08)
-                    readonly property bool low: sw.s.batStatus === "Discharging" && sw.s.bat <= 20
+                    border.color: charging ? Qt.rgba(0.36, 0.90, 0.60, 0.42)
+                                           : low ? Qt.rgba(1.0, 0.70, 0.48, 0.35)
+                                                 : Qt.rgba(1, 1, 1, 0.08)
                     Row {
                         id: batRow
                         anchors.centerIn: parent
-                        spacing: 4
-                        Kirigami.Icon {
+                        spacing: 5
+                        Canvas {
+                            id: batCanvas
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 12; height: 12
-                            source: sw.s.batStatus === "Charging" ? "battery-good-charging-symbolic" : "battery-good-symbolic"
-                            color: batPill.low ? "#ffb37a" : sw.t.inkDim
-                            isMask: true
+                            width: 20
+                            height: 11
+                            property int pct: Math.max(0, Math.min(100, sw.s.bat ?? 0))
+                            property bool isCharging: batPill.charging
+                            property bool isLow: batPill.low
+                            property color inkCol: sw.t.inkDim
+                            onPctChanged: requestPaint()
+                            onIsChargingChanged: requestPaint()
+                            onIsLowChanged: requestPaint()
+                            onInkColChanged: requestPaint()
+                            onVisibleChanged: if (visible) requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d");
+                                ctx.clearRect(0, 0, width, height);
+
+                                // Corpo da bateria + polo positivo à direita
+                                const bx = 0.75, by = 1.0, bw = 15.5, bh = 9.0, r = 2.0;
+                                ctx.strokeStyle = isCharging ? "#6ee7b7" : isLow ? "#ffb37a" : String(inkCol);
+                                ctx.lineWidth = 1.25;
+                                ctx.beginPath();
+                                ctx.roundedRect(bx, by, bw, bh, r, r);
+                                ctx.stroke();
+
+                                ctx.fillStyle = ctx.strokeStyle;
+                                ctx.beginPath();
+                                ctx.roundedRect(bx + bw + 1.0, 3.5, 1.8, 4.0, 0.8, 0.8);
+                                ctx.fill();
+
+                                // Preenchimento interno proporcional ao nível
+                                const pad = 1.8;
+                                const innerW = bw - pad * 2;
+                                const fillW = Math.max(1.5, innerW * (pct / 100.0));
+                                ctx.fillStyle = isCharging ? "#34d399" : isLow ? "#ffb37a" : "#cfd4de";
+                                ctx.beginPath();
+                                ctx.roundedRect(bx + pad, by + pad, fillW, bh - pad * 2, 1.0, 1.0);
+                                ctx.fill();
+
+                                // Raio de carregamento vetorial centralizado em alto contraste
+                                if (isCharging) {
+                                    const cx = bx + bw * 0.5;
+                                    const cy = by + bh * 0.5;
+                                    ctx.beginPath();
+                                    ctx.moveTo(cx + 0.9, cy - 4.3);
+                                    ctx.lineTo(cx - 2.4, cy + 0.4);
+                                    ctx.lineTo(cx - 0.1, cy + 0.4);
+                                    ctx.lineTo(cx - 0.9, cy + 4.3);
+                                    ctx.lineTo(cx + 2.4, cy - 0.4);
+                                    ctx.lineTo(cx + 0.1, cy - 0.4);
+                                    ctx.closePath();
+                                    ctx.lineWidth = 1.6;
+                                    ctx.lineJoin = "round";
+                                    ctx.strokeStyle = "rgba(10, 14, 20, 0.85)";
+                                    ctx.stroke();
+                                    ctx.fillStyle = "#fef08a";
+                                    ctx.fill();
+                                }
+                            }
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: (sw.s.bat ?? 0) + "%"
-                            color: batPill.low ? "#ffb37a" : sw.t.ink
+                            color: batPill.charging ? "#a7f3d0" : batPill.low ? "#ffb37a" : sw.t.ink
                             font.family: sw.t.font
                             font.pixelSize: 11
                             font.weight: Font.Medium

@@ -22,12 +22,44 @@ Item {
         coveredExists = covered;
     }
 
+    function activateAgentWindow(agentId) {
+        const matchers = {
+            antigravity: ["antigravity"],
+            claude: ["claude"],
+            nod: ["io.n8n.nod", "nod"],
+            minerva: ["minerva", "auren"]
+        };
+        const needles = matchers[String(agentId || "").toLowerCase()];
+        if (!needles)
+            return false;
+        for (let i = 0; i < allTasks.count; i++) {
+            const idx = allTasks.index(i, 0);
+            if (!allTasks.data(idx, TaskManager.AbstractTasksModel.IsWindow))
+                continue;
+            const appId = String(allTasks.data(idx, TaskManager.AbstractTasksModel.AppId) || "").toLowerCase();
+            const appName = String(allTasks.data(idx, TaskManager.AbstractTasksModel.AppName) || "").toLowerCase();
+            if (needles.some(n => appId.indexOf(n) >= 0 || appName.indexOf(n) >= 0)) {
+                allTasks.requestActivate(idx);
+                return true;
+            }
+        }
+        return false;
+    }
+
     TaskManager.ActivityInfo {
         id: activityInfo
     }
 
     TaskManager.VirtualDesktopInfo {
         id: virtualDesktopInfo
+    }
+
+    TaskManager.TasksModel {
+        id: allTasks
+        groupMode: TaskManager.TasksModel.GroupDisabled
+        filterMinimized: false
+        filterByScreen: false
+        filterByActivity: false
     }
 
     TaskManager.TasksModel {

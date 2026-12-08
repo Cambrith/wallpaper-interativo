@@ -52,7 +52,9 @@ if alive.sum() > 64 * 64 * 0.03:
     best = int(np.argmax(bins + 0.5 * (np.roll(bins, 1) + np.roll(bins, -1))))
     sel = ((h * 24).astype(int) % 24) == best
     ang = np.angle(np.sum(w[sel] * np.exp(2j * np.pi * h[sel]))) / (2 * np.pi) % 1
-    s_ = float(np.clip(np.average(sat[sel], weights=w[sel]), 0.45, 0.85))
-    r, g_, b = colorsys.hls_to_rgb(ang, 0.70, s_)
+    s_ = float(np.clip(np.average(sat[sel], weights=w[sel]), 0.72, 0.94))
+    # Evita tom pastel/cor-de-pele em matizes quentes (vermelho/laranja/amarelo)
+    l_target = 0.55 if (ang < 0.14 or ang > 0.88) else 0.62
+    r, g_, b = colorsys.hls_to_rgb(ang, l_target, s_)
     color = "#%02x%02x%02x" % (round(r * 255), round(g_ * 255), round(b * 255))
 open(sys.argv[2] + ".cor", "w").write(color)

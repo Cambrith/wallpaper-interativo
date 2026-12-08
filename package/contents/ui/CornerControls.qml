@@ -26,6 +26,7 @@ Item {
     function openPanelAt(sec) {
         if (sec)
             panel.section = sec;
+        panel.scrollToTop();
         openPanel();
     }
 
@@ -106,10 +107,11 @@ Item {
 
         DockButton {
             order: 3
-            iconName: "view-private-symbolic"
+            iconName: Qt.resolvedUrl("../assets/icons/focus-target.svg")
             label: root.host.focusMode ? "Sair do foco" : "Modo foco"
             active: root.host.focusMode
-            badge: root.host.focusMode ? "view-private-symbolic" : ""
+            activeColor: "#E53935"
+            badge: root.host.focusMode ? "notifications-disabled-symbolic" : ""
             badgeOn: root.host.focusMode
             onClicked: root.host.toggleFocus()
         }
@@ -142,15 +144,19 @@ Item {
     component DockButton: Item {
         id: btn
         property int order: 0
-        property string iconName
+        property var iconName: ""
         property string label
         property bool active: false
+        property color activeColor: root.t.accent
         property string badge: ""
         property bool badgeOn: false
         signal clicked
 
         width: 50
         height: 50
+        activeFocusOnTab: true
+        Keys.onReturnPressed: btn.clicked()
+        Keys.onSpacePressed: btn.clicked()
 
         transform: Translate {
             y: root.open ? 0 : 16 + btn.order * 8
@@ -160,9 +166,9 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: width / 2
-            color: mouse.containsMouse ? root.t.glassHover : root.t.glassStrong
-            border.width: 1
-            border.color: btn.active ? root.t.accent : root.t.edge
+            color: mouse.pressed ? Qt.rgba(0.16, 0.21, 0.30, 0.96) : (mouse.containsMouse ? root.t.glassHover : root.t.glassStrong)
+            border.width: btn.activeFocus ? 1.5 : 1
+            border.color: btn.activeFocus ? "#FFFFFF" : (btn.active ? btn.activeColor : root.t.edge)
             scale: mouse.pressed ? 0.92 : (mouse.containsMouse ? 1.07 : 1)
             Behavior on scale { NumberAnimation { duration: 120 } }
             Behavior on color { ColorAnimation { duration: 120 } }
@@ -171,24 +177,24 @@ Item {
                 width: 22
                 height: 22
                 source: btn.iconName
-                color: btn.active ? root.t.accent : root.t.ink
+                color: btn.active ? btn.activeColor : root.t.ink
                 isMask: true
             }
-            // selo de estado (tocando / pausado)
+            // selo de estado (tocando / pausado / não perturbe)
             Rectangle {
                 visible: btn.badge !== ""
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: -2
                 width: 20; height: 20; radius: 10
-                color: btn.badgeOn ? root.t.accent : Qt.rgba(0.25, 0.28, 0.34, 1)
+                color: btn.badgeOn ? btn.activeColor : Qt.rgba(0.25, 0.28, 0.34, 1)
                 border.width: 2
                 border.color: Qt.rgba(0.04, 0.06, 0.10, 1)
                 Kirigami.Icon {
                     anchors.centerIn: parent
                     width: 10; height: 10
                     source: btn.badge
-                    color: btn.badgeOn ? "#0b1220" : root.t.ink
+                    color: btn.badgeOn ? (btn.activeColor === root.t.accent ? "#0b1220" : "#FFFFFF") : root.t.ink
                     isMask: true
                 }
             }

@@ -16,6 +16,9 @@ const state = {
     reactive: false,      // envia nível de grave para os efeitos de luz do fundo
     eqEnabled: false,     // equalizador de 5 bandas
     eqBands: [0, 0, 0, 0, 0],
+    pomodoroActive: false,
+    pomoSoundStyle: "sino",
+    pomoSoundVolume: 0.7,
   },
   playlist: [],
   order: [],
@@ -160,6 +163,8 @@ function publish(forceBass) {
     dur: isFinite(el.duration) ? el.duration : 0,
     bass: outBass,
     queue: state.queue.map((q) => q.url),
+    repeatSetting: state.settings.repeatCount,
+    repeatLeft: state.settings.repeatCount < 0 ? -1 : state.repeatLeft,
   });
 }
 function maybePublishBass() {
@@ -174,7 +179,7 @@ function maybePublishBass() {
 }
 
 // posição atualizada 1x por segundo, só enquanto toca; vigia o fim da faixa para a transição
-let ticker = null, watcher = null;
+let ticker = null, watcher = null, fadeTimer = null;
 function updateTicker() {
   const playing = !A().el.paused;
   if (playing && !ticker) ticker = setInterval(publish, 1000);
@@ -248,6 +253,7 @@ function pause() {
     pausing = setTimeout(() => {
       pausing = null;
       el.pause();
+      if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; state.fading = false; }
       if (B().item) stopDeck(B());
       master.gain.setValueAtTime(state.settings.volume, ctx.currentTime + 0.05);
       bassLevel = 0;
@@ -282,7 +288,12 @@ function transitionToItem(item, secs, newPos) {
   ramp(old.gain.gain, 0, secs);
   cur = 1 - cur;
   state.fading = true;
-  setTimeout(() => { if (B() === old) stopDeck(old); state.fading = false; }, secs * 1000 + 80);
+  if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
+  fadeTimer = setTimeout(() => {
+    fadeTimer = null;
+    if (B() === old) stopDeck(old);
+    state.fading = false;
+  }, secs * 1000 + 80);
   publish();
   updateTicker();
 }
@@ -325,6 +336,9 @@ const commands = {
   pause() { if (!A().el.paused && !pausing) pause(); },
   stop() {
     if (pausing) { clearTimeout(pausing); pausing = null; }
+    if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
+    state.fading = false;
+    stopDeck(B());
     const el = A().el;
     el.pause();
     if (isFinite(el.duration)) el.currentTime = 0;
@@ -332,10 +346,56 @@ const commands = {
     publish(true);
     updateTicker();
   },
+  // encerramento imediato e limpo ao entrar no modo Pomodoro/Foco, preservando a playlist e posição
+  haltForFocus() {
+    if (pausing) { clearTimeout(pausing); pausing = null; }
+    if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
+    state.fading = false;
+    stopDeck(B());
+    const d = A();
+    d.el.pause();
+    if (ctx) {
+      const t = ctx.currentTime;
+      if (master) {
+        master.gain.cancelScheduledValues(t);
+        master.gain.setValueAtTime(state.settings.volume, t);
+      }
+      if (d.gain) {
+        d.gain.gain.cancelScheduledValues(t);
+        d.gain.gain.setValueAtTime(trackGain(d.item), t);
+      }
+    }
+    bassLevel = 0;
+    lastBassSent = 0;
+    updateTicker();
+    viz.settling = false;
+    viz.dirty = false;
+    viz.clear();
+    loop.running = false;
+    publish(true);
+  },
   next() { advance(skipFade()); },
   prev() {
     if (A().el.currentTime > 4) { A().el.currentTime = 0; publish(); return; }
     transition(state.pos - 1, skipFade());
+  },
+  playUrl(item) {
+    if (!item || !item.url) return;
+    const i = state.playlist.findIndex((t) => t.url === item.url);
+    if (i >= 0) {
+      const p = state.order.indexOf(i);
+      if (p >= 0) { transition(p, skipFade()); return; }
+    }
+    transitionToItem(item, skipFade());
+  },
+  playFromPlaylist() {
+    if (!state.playlist.length) return;
+    const curItem = A().item;
+    if (state.pos >= 0 && curItem && state.playlist.some((t) => t.url === curItem.url)) {
+      if (A().el.paused || pausing) play();
+      return;
+    }
+    transition(0, skipFade());
   },
   seek(frac) {
     const el = A().el;
@@ -419,37 +479,136 @@ const commands = {
       publish(true);
     }, secs * 1000 + 50);
   },
-  // aviso sonoro suave ao terminar um ciclo do Pomodoro
-  chime() {
-    if (!ensureGraph()) return;
-    const t0 = ctx.currentTime;
-    const vol = 0.16 * Math.max(0.4, state.settings.volume);
-    const notes = [
-      { freq: 523.25, delay: 0.0, dur: 1.1 },
-      { freq: 659.25, delay: 0.18, dur: 1.2 },
-    ];
-    for (const n of notes) {
-      const osc = ctx.createOscillator();
-      const gNode = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(n.freq, t0 + n.delay);
-      gNode.gain.setValueAtTime(0.0001, t0 + n.delay);
-      gNode.gain.exponentialRampToValueAtTime(vol, t0 + n.delay + 0.03);
-      gNode.gain.exponentialRampToValueAtTime(0.0001, t0 + n.delay + n.dur);
-      osc.connect(gNode);
-      gNode.connect(ctx.destination);
-      osc.start(t0 + n.delay);
-      osc.stop(t0 + n.delay + n.dur + 0.05);
+  // aviso sonoro do Pomodoro (início, fim de foco e fim de pausa)
+  pomoSound(arg) {
+    if (typeof arg === "string") {
+      playPomoCue(arg);
+      return;
     }
+    const opts = arg || {};
+    playPomoCue(opts.kind || "end_focus", opts.style, opts.volume);
+  },
+  chime(arg) {
+    commands.pomoSound(arg || { kind: "end_focus" });
   },
 };
+
+function playPomoCue(kind, styleOverride, volOverride) {
+  if (!ensureGraph()) return;
+  const styles = ["sino", "cristal", "marimba"];
+  const style = styles.includes(styleOverride)
+    ? styleOverride
+    : (styles.includes(state.settings.pomoSoundStyle) ? state.settings.pomoSoundStyle : "sino");
+  const rawVol = typeof volOverride === "number" ? volOverride : state.settings.pomoSoundVolume;
+  const vol = Math.max(0.05, Math.min(1, isFinite(rawVol) ? rawVol : 0.7)) * 0.22;
+
+  const schedule = () => {
+    const t0 = ctx.currentTime + 0.015;
+    const isStart = kind === "start";
+    const isBreakEnd = kind === "end_break";
+
+    let notes;
+    let type = "sine";
+    let attack = 0.018;
+    let harmonic = 0;
+
+    if (style === "cristal") {
+      type = "triangle";
+      attack = 0.012;
+      harmonic = 0.25;
+      notes = isStart
+        ? [{ freq: 659.25, delay: 0.0, dur: 0.26, gain: 0.85 }, { freq: 987.77, delay: 0.11, dur: 0.40, gain: 1.0 }]
+        : isBreakEnd
+          ? [{ freq: 783.99, delay: 0.0, dur: 0.36, gain: 0.85 }, { freq: 1046.50, delay: 0.15, dur: 0.72, gain: 1.0 }]
+          : [
+              { freq: 587.33, delay: 0.0, dur: 0.45, gain: 0.80 },
+              { freq: 739.99, delay: 0.14, dur: 0.55, gain: 0.85 },
+              { freq: 880.00, delay: 0.28, dur: 0.75, gain: 0.90 },
+              { freq: 1174.66, delay: 0.44, dur: 1.15, gain: 1.0 },
+            ];
+    } else if (style === "marimba") {
+      type = "sine";
+      attack = 0.006;
+      harmonic = 0.18;
+      notes = isStart
+        ? [{ freq: 523.25, delay: 0.0, dur: 0.20, gain: 0.90 }, { freq: 783.99, delay: 0.10, dur: 0.28, gain: 1.0 }]
+        : isBreakEnd
+          ? [{ freq: 659.25, delay: 0.0, dur: 0.26, gain: 0.90 }, { freq: 987.77, delay: 0.13, dur: 0.42, gain: 1.0 }]
+          : [
+              { freq: 523.25, delay: 0.0, dur: 0.28, gain: 0.85 },
+              { freq: 659.25, delay: 0.10, dur: 0.30, gain: 0.90 },
+              { freq: 783.99, delay: 0.20, dur: 0.35, gain: 0.95 },
+              { freq: 1046.50, delay: 0.31, dur: 0.55, gain: 1.0 },
+            ];
+    } else {
+      type = "sine";
+      attack = 0.022;
+      harmonic = 0.22;
+      notes = isStart
+        ? [{ freq: 587.33, delay: 0.0, dur: 0.32, gain: 0.85 }, { freq: 880.00, delay: 0.12, dur: 0.46, gain: 1.0 }]
+        : isBreakEnd
+          ? [{ freq: 783.99, delay: 0.0, dur: 0.50, gain: 0.85 }, { freq: 1046.50, delay: 0.16, dur: 0.92, gain: 1.0 }]
+          : [
+              { freq: 523.25, delay: 0.0, dur: 0.65, gain: 0.80 },
+              { freq: 659.25, delay: 0.15, dur: 0.75, gain: 0.85 },
+              { freq: 783.99, delay: 0.30, dur: 0.90, gain: 0.92 },
+              { freq: 1046.50, delay: 0.47, dur: 1.25, gain: 1.0 },
+            ];
+    }
+
+    for (const n of notes) {
+      const startAt = t0 + n.delay;
+      const peak = Math.max(0.001, vol * (n.gain || 1));
+      const osc = ctx.createOscillator();
+      const gNode = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(n.freq, startAt);
+      gNode.gain.setValueAtTime(0.0001, startAt);
+      gNode.gain.exponentialRampToValueAtTime(peak, startAt + attack);
+      gNode.gain.exponentialRampToValueAtTime(0.0001, startAt + n.dur);
+      osc.connect(gNode);
+      gNode.connect(ctx.destination);
+      osc.onended = () => {
+        try { osc.disconnect(); gNode.disconnect(); } catch (e) {}
+      };
+      osc.start(startAt);
+      osc.stop(startAt + n.dur + 0.04);
+
+      if (harmonic > 0) {
+        const osc2 = ctx.createOscillator();
+        const g2 = ctx.createGain();
+        osc2.type = "sine";
+        osc2.frequency.setValueAtTime(n.freq * 2, startAt);
+        g2.gain.setValueAtTime(0.0001, startAt);
+        g2.gain.exponentialRampToValueAtTime(Math.max(0.0005, peak * harmonic), startAt + attack);
+        g2.gain.exponentialRampToValueAtTime(0.0001, startAt + n.dur * 0.55);
+        osc2.connect(g2);
+        g2.connect(ctx.destination);
+        osc2.onended = () => {
+          try { osc2.disconnect(); g2.disconnect(); } catch (e) {}
+        };
+        osc2.start(startAt);
+        osc2.stop(startAt + n.dur * 0.55 + 0.04);
+      }
+    }
+  };
+
+  if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+    const p = ctx.resume();
+    if (p && typeof p.then === "function") {
+      p.then(schedule).catch(() => {});
+      return;
+    }
+  }
+  schedule();
+}
 
 for (const d of decks) {
   d.el.addEventListener("ended", () => {
     if (d !== A()) return;
     const c = state.settings.repeatCount;
     if (c < 0) { d.el.currentTime = 0; play(); }                                    // sem parar
-    else if (state.repeatLeft > 0) { state.repeatLeft--; d.el.currentTime = 0; play(); }  // mais uma vez
+    else if (state.repeatLeft > 0) { state.repeatLeft--; d.el.currentTime = 0; play(); publish(); }  // mais uma vez
     else advance(0.05);
   });
   for (const ev of ["play", "pause", "loadedmetadata", "emptied", "seeked"]) {
@@ -646,7 +805,7 @@ window.wp = {
     }
     loop.wake();
   },
-  setPlaylist(list) {
+  setPlaylist(list, opts = {}) {
     const curItem = current();
     const curUrl = curItem?.url ?? null;
     const wasPlaying = !A().el.paused;
@@ -661,15 +820,37 @@ window.wp = {
       A().item = list[idx];
       if (A().gain) ramp(A().gain.gain, trackGain(A().item), 1.0);
     }
-    if (curUrl && state.pos < 0 && !state.queue.some((q) => q.url === curUrl)) {
-      const inNew = list.find((t) => t.url === curUrl);
-      if (!inNew) {
-        stopDeck(A());
-        // trocou de playlist enquanto tocava: segue tocando, agora pela nova lista
-        if (wasPlaying && list.length) play();
+    if (opts && opts.playUrl) {
+      const ti = list.findIndex((t) => t.url === opts.playUrl);
+      if (ti >= 0) {
+        const p = state.order.indexOf(ti);
+        if (p >= 0) {
+          transition(p, skipFade());
+          publish();
+          return;
+        }
       }
     }
-    if (state.settings.autoplay && !state.autoplayDone && list.length) {
+    if (opts && opts.startPlaying) {
+      if (list.length) {
+        transition(0, skipFade());
+        publish();
+        return;
+      }
+    }
+    if (!same && curUrl && state.pos < 0 && !state.queue.some((q) => q.url === curUrl)) {
+      const inNew = list.find((t) => t.url === curUrl);
+      if (!inNew) {
+        if (!wasPlaying) {
+          stopDeck(A());
+        } else if (!opts || !opts.keepCurrent) {
+          stopDeck(A());
+          // trocou de playlist enquanto tocava: segue tocando, agora pela nova lista
+          if (list.length) play();
+        }
+      }
+    }
+    if (state.settings.autoplay && !state.autoplayDone && !state.settings.pomodoroActive && list.length) {
       state.autoplayDone = true;
       play();
     }

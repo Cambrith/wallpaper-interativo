@@ -374,41 +374,192 @@ def cmd_medir(folder):
     print(json.dumps({"ok": True, "medidas": done}, ensure_ascii=False))
 
 
-# ---------- letras sincronizadas (LRCLIB, opcional) ----------
-def cmd_letras(folder):
+# ---------- letras sincronizadas oficiais (LRCLIB, com validação de duração e ranqueamento) ----------
+_LRC_LINE_RE = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)")
+_FEAT_RE = re.compile(r"\s*[\(\[]\s*(?:feat\.?|ft\.?|with)\s+[^\)\]]+[\)\]]", re.I)
+
+
+def _norm_lyric_meta(s):
+    s = re.sub(r"[^\w\s]", " ", str(s or "").casefold())
+    return " ".join(s.split())
+
+
+def _is_valid_synced_lrc(lrc_text):
+    if not lrc_text:
+        return False
+    valid_lines = 0
+    for line in str(lrc_text).splitlines():
+        m = _LRC_LINE_RE.search(line)
+        if not m:
+            continue
+        body = re.sub(r"<\d+:\d+(?:\.\d+)?>", "", m.group(3)).strip()
+        if not body:
+            continue
+        low = body.casefold()
+        if low in ("instrumental", "♪", "...") or low.startswith(("letra:", "lyrics:", "composed by")):
+            continue
+        valid_lines += 1
+    return valid_lines >= 3
+
+
+def _score_lrclib_candidate(cand, artist, title, album, duration):
+    if not isinstance(cand, dict) or cand.get("instrumental"):
+        return -1.0
+    lrc = cand.get("syncedLyrics") or ""
+    if not _is_valid_synced_lrc(lrc):
+        return -1.0
+    cand_dur = float(cand.get("duration") or 0.0)
+    if duration > 0 and cand_dur > 0 and abs(cand_dur - duration) > 8.0:
+        return -1.0
+
+    score = 10.0
+    na, nt, nal = _norm_lyric_meta(artist), _norm_lyric_meta(title), _norm_lyric_meta(album)
+    ca = _norm_lyric_meta(cand.get("artistName"))
+    ct = _norm_lyric_meta(cand.get("trackName"))
+    cal = _norm_lyric_meta(cand.get("albumName"))
+
+    if nt and ct == nt:
+        score += 35.0
+    elif nt and (nt in ct or ct in nt):
+        score += 18.0
+    else:
+        return -1.0
+
+    if na and ca == na:
+        score += 30.0
+    elif na and (na in ca or ca in na):
+        score += 14.0
+    else:
+        return -1.0
+
+    if nal and cal:
+        if cal == nal:
+            score += 15.0
+        elif nal in cal or cal in nal:
+            score += 7.0
+
+    if duration > 0 and cand_dur > 0:
+        score += max(0.0, (8.0 - abs(cand_dur - duration)) * 3.0)
+
+    if re.search(r"<\d+:\d+(?:\.\d+)?>", lrc):
+        score += 5.0
+    return score
+
+
+def fetch_official_lyrics(artist, title, album="", duration=0.0, get_fn=get):
+    c_artist = clean(str(artist or "").strip())
+    c_title = clean(str(title or "").strip())
+    c_album = clean(str(album or "").strip())
+    if not (c_artist and c_title):
+        return ""
+
+    # 1) Tentativa exata via /api/get (inclui duração para evitar versões erradas)
+    q_get = {"artist_name": c_artist, "track_name": c_title}
+    if c_album:
+        q_get["album_name"] = c_album
+    if duration and duration > 0:
+        q_get["duration"] = int(round(duration))
+    try:
+        exact = get_fn("https://lrclib.net/api/get?" + urllib.parse.urlencode(q_get))
+        if _score_lrclib_candidate(exact, c_artist, c_title, c_album, duration) >= 40.0:
+            return exact["syncedLyrics"].strip()
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
+
+    # 2) Busca ranqueada via /api/search (com fallback sem álbum / sem feat.)
+    queries = [{"artist_name": c_artist, "track_name": c_title}]
+    if c_album:
+        queries[0]["album_name"] = c_album
+        queries.append({"artist_name": c_artist, "track_name": c_title})
+    no_feat = _FEAT_RE.sub("", c_title).strip()
+    if no_feat and no_feat != c_title:
+        queries.append({"artist_name": c_artist, "track_name": no_feat})
+
+    best_score = -1.0
+    best_lrc = ""
+    for q in queries:
+        try:
+            results = get_fn("https://lrclib.net/api/search?" + urllib.parse.urlencode(q))
+        except (urllib.error.URLError, OSError, ValueError):
+            continue
+        for cand in (results or []):
+            sc = _score_lrclib_candidate(cand, c_artist, q["track_name"], c_album, duration)
+            if sc > best_score:
+                best_score = sc
+                best_lrc = cand["syncedLyrics"].strip()
+        if best_score >= 60.0:
+            break
+    return best_lrc if best_score >= 25.0 else ""
+
+
+def _resolve_track_meta(p, cache):
+    c = cache.get(str(p)) or {}
+    t = dict(c.get("tags") or {})
+    dur = float(c.get("duration") or 0.0)
+    if not t or dur <= 0:
+        info = probe(p)
+        t = info["tags"]
+        dur = info.get("duration", 0.0)
+    artist = t.get("artist", "")
+    title = t.get("title", "")
+    if not (artist and title):
+        pairs = candidates(p, t)
+        if pairs:
+            artist = artist or pairs[0][0]
+            title = title or pairs[0][1]
+    return artist, title, t.get("album", ""), dur
+
+
+def cmd_letras(folder, force=False):
     try:
         cache = json.loads(CACHE.read_text())
     except (OSError, ValueError):
         cache = {}
     found = 0
+    checked = 0
     for p in audio_files(folder):
         lrc_dir = p.parent / ".letras"
         target = lrc_dir / (p.stem + ".lrc")
-        if target.exists() or p.with_suffix(".lrc").exists():
+        side = p.with_suffix(".lrc")
+        if not force and (target.exists() or side.exists()):
             continue
-        c = cache.get(str(p)) or {"tags": probe(p)["tags"]}
-        t = c.get("tags", {})
-        artist, title = t.get("artist", ""), t.get("title", "")
-        if not (artist and title):
-            continue
-        q = {"artist_name": artist, "track_name": title}
-        if t.get("album"):
-            q["album_name"] = t["album"]
-        try:
-            r = get("https://lrclib.net/api/search?" + urllib.parse.urlencode(q))
-        except (urllib.error.URLError, OSError):
-            continue
-        synced = [x for x in (r or []) if x.get("syncedLyrics")]
-        if synced:
+        checked += 1
+        artist, title, album, dur = _resolve_track_meta(p, cache)
+        lrc = fetch_official_lyrics(artist, title, album=album, duration=dur)
+        if lrc:
             lrc_dir.mkdir(exist_ok=True)
-            target.write_text(synced[0]["syncedLyrics"])
+            target.write_text(lrc + "\n", encoding="utf-8")
             found += 1
-    print(json.dumps({"ok": True, "letras": found}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "letras": found, "verificadas": checked}, ensure_ascii=False))
+
+
+def cmd_buscar_letra(arquivo, force=True):
+    p = Path(arquivo).expanduser()
+    if not p.exists():
+        print(json.dumps({"ok": False, "erro": "Arquivo não encontrado"}, ensure_ascii=False))
+        return
+    try:
+        cache = json.loads(CACHE.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    lrc_dir = p.parent / ".letras"
+    target = lrc_dir / (p.stem + ".lrc")
+    if not force and (target.exists() or p.with_suffix(".lrc").exists()):
+        print(json.dumps({"ok": True, "encontrada": True, "ja_existia": True}, ensure_ascii=False))
+        return
+    artist, title, album, dur = _resolve_track_meta(p, cache)
+    lrc = fetch_official_lyrics(artist, title, album=album, duration=dur)
+    if not lrc:
+        print(json.dumps({"ok": True, "encontrada": False}, ensure_ascii=False))
+        return
+    lrc_dir.mkdir(exist_ok=True)
+    target.write_text(lrc + "\n", encoding="utf-8")
+    print(json.dumps({"ok": True, "encontrada": True, "origem": "LRCLIB"}, ensure_ascii=False))
 
 
 def probe(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
-                          "format_tags:stream=codec_type:stream_tags:stream_disposition=attached_pic",
+                          "format=duration:format_tags:stream=codec_type:stream_tags:stream_disposition=attached_pic",
                           "-of", "json", str(path)], capture_output=True, text=True).stdout
     try:
         j = json.loads(out)
@@ -420,7 +571,11 @@ def probe(path):
             tags.update({k.lower(): v for k, v in s_.get("tags", {}).items()})
     tags.update({k.lower(): v for k, v in j.get("format", {}).get("tags", {}).items()})
     pic = any(s.get("codec_type") == "video" and s.get("disposition", {}).get("attached_pic") for s in j.get("streams", []))
-    return {"tags": tags, "pic": pic}
+    try:
+        duration = float(j.get("format", {}).get("duration") or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    return {"tags": tags, "pic": pic, "duration": duration}
 
 
 # ---------- criar playlist ----------
@@ -702,7 +857,13 @@ def main():
         if n == "organizar":
             sp.add_argument("--forcar", action="store_true")
     for n in ("medir", "letras", "limpar-originais"):
-        sub.add_parser(n).add_argument("pasta")
+        sp_n = sub.add_parser(n)
+        sp_n.add_argument("pasta")
+        if n == "letras":
+            sp_n.add_argument("--forcar", action="store_true")
+    sp = sub.add_parser("buscar-letra")
+    sp.add_argument("arquivo")
+    sp.add_argument("--forcar", action="store_true")
     sp = sub.add_parser("criar")
     sp.add_argument("pasta")
     sp.add_argument("nome")
@@ -736,7 +897,9 @@ def main():
         elif a.cmd == "medir":
             cmd_medir(Path(a.pasta).expanduser())
         elif a.cmd == "letras":
-            cmd_letras(Path(a.pasta).expanduser())
+            cmd_letras(Path(a.pasta).expanduser(), a.forcar)
+        elif a.cmd == "buscar-letra":
+            cmd_buscar_letra(a.arquivo, a.forcar)
         elif a.cmd == "criar":
             cmd_criar(Path(a.pasta).expanduser(), a.nome)
         elif a.cmd == "favoritar":

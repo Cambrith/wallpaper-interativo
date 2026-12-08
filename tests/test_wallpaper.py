@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Testes automatizados para organizar.py, sistema.py e mpris.py."""
+import fcntl
 import importlib.util
 import json
+import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -29,6 +32,7 @@ organizar = load_mod("organizar")
 sistema = load_mod("sistema")
 agentes = load_mod("agentes")
 mpris = load_mod("mpris")
+foco = load_mod("foco")
 
 
 class TestOrganizar(unittest.TestCase):
@@ -125,6 +129,41 @@ class TestOrganizar(unittest.TestCase):
 
             organizar.cmd_limpar_originais(root)
             self.assertFalse((root / "Banda X" / ".originais").exists())
+
+    def test_fetch_official_lyrics_ranks_exact_duration_and_rejects_wrong_versions(self):
+        valid_lrc = "[00:10.00]Line one\n[00:14.00]Line two\n[00:18.00]Line three"
+        live_lrc = "[00:10.00]Live intro\n[00:14.00]Live two\n[00:18.00]Live three"
+
+        self.assertFalse(organizar._is_valid_synced_lrc("[00:00.00]Instrumental\n[00:10.00]"))
+        self.assertTrue(organizar._is_valid_synced_lrc(valid_lrc))
+
+        # 1) /api/get com correspondência exata de duração retorna direto
+        def fake_get_exact(url):
+            if "/api/get?" in url:
+                return {
+                    "artistName": "Linkin Park",
+                    "trackName": "In The End",
+                    "albumName": "Hybrid Theory",
+                    "duration": 216,
+                    "instrumental": False,
+                    "syncedLyrics": valid_lrc,
+                }
+            return []
+
+        res = organizar.fetch_official_lyrics("Linkin Park", "In The End [Official HD Video]", "Hybrid Theory", 216.4, get_fn=fake_get_exact)
+        self.assertEqual(res, valid_lrc)
+
+        # 2) /api/get falha, /api/search rejeita versão ao vivo (+30s) e escolhe versão oficial exata
+        def fake_search_ranked(url):
+            if "/api/get?" in url:
+                return None
+            return [
+                {"artistName": "Linkin Park", "trackName": "In The End (Live)", "albumName": "Live", "duration": 248, "syncedLyrics": live_lrc},
+                {"artistName": "Linkin Park", "trackName": "In The End", "albumName": "Hybrid Theory", "duration": 216, "syncedLyrics": valid_lrc},
+            ]
+
+        res2 = organizar.fetch_official_lyrics("Linkin Park", "In The End", "Hybrid Theory", 216.0, get_fn=fake_search_ranked)
+        self.assertEqual(res2, valid_lrc)
 
 
 class TestSistema(unittest.TestCase):
@@ -468,6 +507,630 @@ class TestAgentes(unittest.TestCase):
             self.assertEqual(res["waiting"], 1)
             self.assertEqual(res["agents"][2]["state"], "run")
             self.assertEqual(res["agents"][3]["state"], "run")
+            self.assertTrue(len(res["recent"]) >= 1)
+
+    def test_collect_agents_ignores_boot_idle_autostarts_and_minerva_spike(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            cpu_cache = root / "agentes_cpu.json"
+            # Simula 10% de CPU no uvicorn/jarvis logo no boot (uptime_min=0), sem janela auren_app.py
+            cpu_cache.write_text(json.dumps({"ts": now - 2.0, "ticks": {"201": 100, "202": 100}}))
+            procs = [
+                {"pid": 200, "ppid": 1, "comm": "claude-desktop", "argv": ["/usr/lib/claude-desktop/claude-desktop"], "cmdline": "/usr/lib/claude-desktop/claude-desktop", "cwd": "/", "ticks": 100, "uptime_min": 0},
+                {"pid": 201, "ppid": 1, "comm": "uvicorn", "argv": ["uvicorn", "open_webui.main:app"], "cmdline": "uvicorn open_webui.main:app", "cwd": "/", "ticks": 120, "uptime_min": 0},
+                {"pid": 202, "ppid": 1, "comm": "nod", "argv": ["nod"], "cmdline": "/app/nod/nod", "cwd": "/", "ticks": 100, "uptime_min": 0},
+            ]
+            res = agentes.collect_agents(
+                procs=procs,
+                clk_tck=100,
+                claude_dir=root / ".claude",
+                agy_dir=root / ".gemini" / "antigravity",
+                codex_dir=root / ".codex",
+                nod_dir=root / ".nod",
+                cpu_cache_path=cpu_cache,
+                now=now,
+            )
+            self.assertEqual(res["agents"], [])
+
+    def test_antigravity_stays_active_when_db_running_and_parses_steps_focus_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agy_dir = root / ".gemini" / "antigravity"
+            tr_dir = agy_dir / "brain" / "conv-run" / ".system_generated" / "logs"
+            tr_dir.mkdir(parents=True)
+
+            # Cria DB com conversa RUNNING, workspace_uris e subagente filho em andamento
+            db = agy_dir / "conversation_summaries.db"
+            con = sqlite3.connect(db)
+            con.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id text PRIMARY KEY, title text, step_count integer, "
+                "last_modified_time text, status text, workspace_uris text, "
+                "not_fully_idle integer, parent_conversation_id text, killed integer)"
+            )
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    "conv-run",
+                    "Refatorar Widget",
+                    18,
+                    "2026-12-05 20:30:00.000000+00:00",
+                    "CASCADE_RUN_STATUS_RUNNING",
+                    json.dumps(["file:///home/cambrith/Projetos/wallpaper-interativo/"]),
+                    1,
+                    "",
+                    0,
+                ),
+            )
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    "conv-sub",
+                    "",
+                    2,
+                    "2026-12-05 20:30:01.000000+00:00",
+                    "CASCADE_RUN_STATUS_RUNNING",
+                    json.dumps(["file:///home/cambrith/Projetos/wallpaper-interativo/"]),
+                    1,
+                    "conv-run",
+                    0,
+                ),
+            )
+            con.commit()
+            con.close()
+
+            tr_file = tr_dir / "transcript.jsonl"
+            tr_file.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "model": "gemini-4-neon-high",
+                                "input_tokens": 12000,
+                                "cache_read_tokens": 88000,
+                                "tool_calls": [
+                                    {
+                                        "name": "update_steps",
+                                        "args": {
+                                            "steps": json.dumps(
+                                                [
+                                                    {"title": "Investigar causa", "status": "done"},
+                                                    {"title": "Corrigir detector", "status": "in_progress"},
+                                                    {"title": "Rodar testes", "status": "pending"},
+                                                ]
+                                            )
+                                        },
+                                    },
+                                    {"name": "update_focus", "args": {"focus": '"Corrigindo sincronia"'}},
+                                    {"name": "edit_file", "args": {"Path": '"/tmp/agentes.py"'}},
+                                ],
+                            }
+                        ),
+                        json.dumps({"type": "GENERIC", "status": "DONE"}),
+                    ]
+                )
+                + "\n"
+            )
+            now = time.time()
+            # Mesmo com mtime de 90s atrás, DB RUNNING mantém Antigravity ativo
+            import os
+
+            os.utime(tr_file, (now - 90, now - 90))
+            procs = [
+                {
+                    "pid": 500,
+                    "ppid": 1,
+                    "comm": "antigravity",
+                    "argv": ["/home/cambrith/.local/opt/Antigravity-x64/antigravity"],
+                    "cmdline": "/home/cambrith/.local/opt/Antigravity-x64/antigravity",
+                    "cwd": "/",
+                    "ticks": 100,
+                    "uptime_min": 15,
+                }
+            ]
+            res = agentes.collect_agents(
+                procs=procs,
+                claude_dir=root / ".claude",
+                agy_dir=agy_dir,
+                codex_dir=root / ".codex",
+                nod_dir=root / ".nod",
+                cpu_cache_path=root / "cpu.json",
+                now=now,
+            )
+            self.assertEqual(len(res["agents"]), 1)
+            agy = res["agents"][0]
+            self.assertEqual(agy["id"], "antigravity")
+            self.assertNotEqual(agy["state"], "idle")
+            self.assertEqual(agy["project"], "wallpaper-interativo")
+            self.assertEqual(agy["cwd"], "/home/cambrith/Projetos/wallpaper-interativo")
+            self.assertGreaterEqual(agy["subagents"], 1)
+            self.assertEqual(agy["steps_done"], 1)
+            self.assertEqual(agy["steps_total"], 3)
+            self.assertEqual(agy["focus"], "Corrigir detector")
+            self.assertIn("Gemini 4 Neon", agy["meta"])
+            self.assertIn("100k ctx", agy["meta"])
+
+    def test_antigravity_present_when_open_with_old_transcript_and_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agy_dir = root / ".gemini" / "antigravity"
+            tr_dir = agy_dir / "brain" / "conv-old" / ".system_generated" / "logs"
+            pres_dir = agy_dir / "presence"
+            tr_dir.mkdir(parents=True)
+            pres_dir.mkdir(parents=True)
+
+            tr_file = tr_dir / "transcript.jsonl"
+            tr_file.write_text(json.dumps({"type": "PLANNER_RESPONSE"}) + "\n")
+            now = time.time()
+            import os
+
+            os.utime(tr_file, (now - 10800, now - 10800))
+
+            lock_path = pres_dir / "conv-old.lock"
+            lock_path.write_bytes(b"")
+            with lock_path.open("rb+") as lf:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                procs = [
+                    {
+                        "pid": 600,
+                        "ppid": 1,
+                        "comm": "antigravity",
+                        "argv": ["/home/cambrith/.local/opt/Antigravity-x64/antigravity"],
+                        "cmdline": "/home/cambrith/.local/opt/Antigravity-x64/antigravity",
+                        "cwd": "/",
+                        "ticks": 100,
+                        "uptime_min": 60,
+                    }
+                ]
+                res = agentes.collect_agents(
+                    procs=procs,
+                    claude_dir=root / ".claude",
+                    agy_dir=agy_dir,
+                    codex_dir=root / ".codex",
+                    nod_dir=root / ".nod",
+                    cpu_cache_path=root / "cpu.json",
+                    now=now,
+                )
+            self.assertEqual(len(res["agents"]), 1)
+            self.assertEqual(res["agents"][0]["id"], "antigravity")
+            self.assertEqual(res["agents"][0]["state"], "idle")
+
+    def test_claude_scratch_workspace_normalized_to_desktop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            claude_dir = root / ".claude"
+            slug = "-home-cambrith--config-Claude-scratch-workspaces-abc-scratch-2026-12-05-969006"
+            proj_dir = claude_dir / "projects" / slug
+            proj_dir.mkdir(parents=True)
+            sid = "29cca92d-2d10-451f-95c3-07ffb6d227c5"
+            (proj_dir / f"{sid}.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "cwd": "/home/cambrith/.config/Claude/scratch-workspaces/abc/scratch-2026-12-05-969006",
+                        "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"},
+                    }
+                )
+                + "\n"
+            )
+            info = agentes._analyze_claude_jsonl(proj_dir / f"{sid}.jsonl", time.time())
+            self.assertEqual(info["project"], "Desktop")
+            self.assertEqual(info["cwd"], "")
+            self.assertNotIn("969006", info["project"])
+
+    def test_process_tree_cpu_and_summary_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agy_dir = root / ".gemini" / "antigravity"
+            agy_dir.mkdir(parents=True)
+            now = time.time()
+            cpu_cache = root / "agentes_cpu.json"
+            cpu_cache.write_text(json.dumps({"ts": now - 2.0, "ticks": {"tree:700": 100}}))
+            procs = [
+                {
+                    "pid": 700,
+                    "ppid": 1,
+                    "comm": "antigravity",
+                    "argv": ["/home/cambrith/.local/opt/Antigravity-x64/antigravity"],
+                    "cmdline": "/home/cambrith/.local/opt/Antigravity-x64/antigravity",
+                    "cwd": "/",
+                    "ticks": 100,
+                    "uptime_min": 5,
+                },
+                {
+                    "pid": 701,
+                    "ppid": 700,
+                    "comm": "language_server",
+                    "argv": ["/home/cambrith/.local/opt/Antigravity-x64/resources/bin/language_server"],
+                    "cmdline": "/home/cambrith/.local/opt/Antigravity-x64/resources/bin/language_server",
+                    "cwd": "/",
+                    "ticks": 40,
+                    "uptime_min": 5,
+                },
+            ]
+            res = agentes.collect_agents(
+                procs=procs,
+                clk_tck=100,
+                claude_dir=root / ".claude",
+                agy_dir=agy_dir,
+                codex_dir=root / ".codex",
+                nod_dir=root / ".nod",
+                cpu_cache_path=cpu_cache,
+                now=now,
+            )
+            self.assertEqual(len(res["agents"]), 1)
+            self.assertEqual(res["agents"][0]["state"], "think")
+            self.assertIn("launchers", res)
+            self.assertIn("summary", res)
+            self.assertIn("sessions_today", res["summary"])
+
+    def test_nod_jsonl_stops_flicker_and_detects_real_tool_use(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nod_dir = root / ".var" / "app" / "io.n8n.Nod"
+            sess_dir = nod_dir / "config" / "nod" / "profiles" / "local" / "sessions" / "s1"
+            sess_dir.mkdir(parents=True)
+            jf = sess_dir / "run.jsonl"
+            jf.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "model_change", "modelId": "nvidia/nemotron-3-ultra-550b-a55b"}),
+                        json.dumps({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": "Criar automação"}]}}),
+                        json.dumps({"type": "message", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "Pronto"}]}}),
+                    ]
+                )
+                + "\n"
+            )
+            now = time.time()
+            cpu_cache = root / "cpu.json"
+            cpu_cache.write_text(json.dumps({"ts": now - 2.0, "ticks": {"tree:800": 100}}))
+            procs = [
+                {"pid": 800, "ppid": 1, "comm": "nod", "argv": ["/app/nod/nod"], "cmdline": "/app/nod/nod", "cwd": "/", "ticks": 107, "uptime_min": 20},
+            ]
+            res1 = agentes.collect_agents(
+                procs=procs,
+                clk_tck=100,
+                claude_dir=root / ".claude",
+                agy_dir=root / ".gemini" / "antigravity",
+                codex_dir=root / ".codex",
+                nod_dir=nod_dir,
+                cpu_cache_path=cpu_cache,
+                now=now,
+            )
+            self.assertEqual([a["id"] for a in res1["agents"]], ["nod"])
+            self.assertEqual(res1["agents"][0]["state"], "idle")
+
+            # Agora simula toolUse ativo em Nod
+            jf.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "model_change", "modelId": "nvidia/nemotron-3-ultra-550b-a55b"}),
+                        json.dumps({"type": "message", "message": {"role": "assistant", "stopReason": "toolUse", "content": [{"type": "toolCall", "name": "send_message"}]}}),
+                    ]
+                )
+                + "\n"
+            )
+            res2 = agentes.collect_agents(
+                procs=procs,
+                clk_tck=100,
+                claude_dir=root / ".claude",
+                agy_dir=root / ".gemini" / "antigravity",
+                codex_dir=root / ".codex",
+                nod_dir=nod_dir,
+                cpu_cache_path=cpu_cache,
+                now=now + 2.0,
+            )
+            self.assertEqual(res2["agents"][0]["state"], "run")
+            self.assertIn("send_message", res2["agents"][0]["task"])
+            self.assertIn("Nemotron 3", res2["agents"][0]["meta"])
+
+    def test_antigravity_db_idle_not_overridden_by_electron_cpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agy_dir = root / ".gemini" / "antigravity"
+            tr_dir = agy_dir / "brain" / "conv-idle" / ".system_generated" / "logs"
+            tr_dir.mkdir(parents=True)
+            db = agy_dir / "conversation_summaries.db"
+            con = sqlite3.connect(db)
+            con.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id text PRIMARY KEY, title text, step_count integer, "
+                "last_modified_time text, status text, workspace_uris text, "
+                "not_fully_idle integer, parent_conversation_id text, killed integer)"
+            )
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?)",
+                ("conv-idle", "Sessão parada", 10, "2026-12-06 10:00:00.000000+00:00", "CASCADE_RUN_STATUS_IDLE", "", 0, "", 0),
+            )
+            con.commit()
+            con.close()
+            tr_file = tr_dir / "transcript.jsonl"
+            tr_file.write_text(json.dumps({"type": "PLANNER_RESPONSE"}) + "\n")
+            now = time.time()
+            import os
+
+            os.utime(tr_file, (now - 120, now - 120))
+            cpu_cache = root / "cpu.json"
+            cpu_cache.write_text(json.dumps({"ts": now - 2.0, "ticks": {"tree:810": 100}}))
+            procs = [
+                {"pid": 810, "ppid": 1, "comm": "antigravity", "argv": ["/home/cambrith/.local/opt/Antigravity-x64/antigravity"], "cmdline": "/home/cambrith/.local/opt/Antigravity-x64/antigravity", "cwd": "/", "ticks": 136, "uptime_min": 20},
+            ]
+            res = agentes.collect_agents(
+                procs=procs,
+                clk_tck=100,
+                claude_dir=root / ".claude",
+                agy_dir=agy_dir,
+                codex_dir=root / ".codex",
+                nod_dir=root / ".nod",
+                cpu_cache_path=cpu_cache,
+                now=now,
+            )
+            self.assertEqual([a["id"] for a in res["agents"]], ["antigravity"])
+            self.assertEqual(res["agents"][0]["state"], "idle")
+
+    def test_claude_end_turn_not_overridden_by_cpu_and_detects_live_child_and_new_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            claude_dir = root / ".claude"
+            proj_dir = claude_dir / "projects" / "-home-cambrith-Projetos-app"
+            proj_dir.mkdir(parents=True)
+            sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            jf = proj_dir / f"{sid}.jsonl"
+            now = time.time()
+
+            # 1) end_turn com 4% CPU -> deve permanecer idle
+            jf.write_text(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "cwd": "/home/cambrith/Projetos/app",
+                        "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Pronto"}]},
+                    }
+                )
+                + "\n"
+            )
+            cpu_cache = root / "cpu.json"
+            cpu_cache.write_text(json.dumps({"ts": now - 2.0, "ticks": {"820": 100}}))
+            procs = [
+                {"pid": 820, "ppid": 1, "comm": "claude", "argv": ["claude", f"--resume={sid}"], "cmdline": f"claude --resume={sid}", "cwd": "/home/cambrith/Projetos/app", "ticks": 108, "uptime_min": 10},
+            ]
+            res1 = agentes.collect_agents(
+                procs=procs, clk_tck=100, claude_dir=claude_dir, agy_dir=root / ".agy", codex_dir=root / ".codex", nod_dir=root / ".nod", cpu_cache_path=cpu_cache, now=now
+            )
+            self.assertEqual(res1["agents"][0]["state"], "idle")
+
+            # 2) Novo prompt de usuário após end_turn antigo -> think
+            jf.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "assistant", "cwd": "/home/cambrith/Projetos/app", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Pronto"}]}}),
+                        json.dumps({"type": "user", "message": {"role": "user", "content": "Agora rode os testes"}}),
+                    ]
+                )
+                + "\n"
+            )
+            res2 = agentes.collect_agents(
+                procs=procs, clk_tck=100, claude_dir=claude_dir, agy_dir=root / ".agy", codex_dir=root / ".codex", nod_dir=root / ".nod", cpu_cache_path=cpu_cache, now=now
+            )
+            self.assertEqual(res2["agents"][0]["state"], "think")
+
+            # 3) tool_use: Bash há 80s -> só fica run se houver processo filho vivo
+            jf.write_text(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "cwd": "/home/cambrith/Projetos/app",
+                        "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "pytest"}}]},
+                    }
+                )
+                + "\n"
+            )
+            import os
+
+            os.utime(jf, (now - 80, now - 80))
+            res_no_child = agentes.collect_agents(
+                procs=procs, clk_tck=100, claude_dir=claude_dir, agy_dir=root / ".agy", codex_dir=root / ".codex", nod_dir=root / ".nod", cpu_cache_path=cpu_cache, now=now
+            )
+            self.assertEqual(res_no_child["agents"][0]["state"], "idle")
+
+            procs_with_child = procs + [
+                {"pid": 821, "ppid": 820, "comm": "bash", "argv": ["bash", "-c", "pytest"], "cmdline": "bash -c pytest", "cwd": "/home/cambrith/Projetos/app", "ticks": 5, "uptime_min": 1},
+            ]
+            res_with_child = agentes.collect_agents(
+                procs=procs_with_child, clk_tck=100, claude_dir=claude_dir, agy_dir=root / ".agy", codex_dir=root / ".codex", nod_dir=root / ".nod", cpu_cache_path=cpu_cache, now=now
+            )
+            self.assertEqual(res_with_child["agents"][0]["state"], "run")
+
+    def test_minerva_ui_does_not_match_bash_mentioning_auren_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            procs = [
+                {"pid": 900, "ppid": 1, "comm": "bash", "argv": ["bash", "-c", "grep auren_app.py /tmp/x"], "cmdline": "bash -c grep auren_app.py /tmp/x", "cwd": "/", "ticks": 10, "uptime_min": 0},
+            ]
+            res = agentes.collect_agents(
+                procs=procs, claude_dir=root / ".claude", agy_dir=root / ".agy", codex_dir=root / ".codex", nod_dir=root / ".nod", cpu_cache_path=root / "cpu.json", now=time.time()
+            )
+            self.assertEqual(res["agents"], [])
+
+
+class TestFocoDbus(unittest.TestCase):
+    def test_foco_enable_status_idempotent_and_disable(self):
+        before = foco._query_dbus_inhibited()
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "foco.json"
+            r1 = foco.cmd_enable(state_file, "Teste Pomodoro", watch_pid=os.getpid(), max_seconds=30)
+            try:
+                self.assertTrue(r1["ok"], r1)
+                self.assertTrue(r1["inhibited"])
+                self.assertFalse(r1["already_active"])
+                self.assertTrue(state_file.exists())
+                self.assertEqual(state_file.stat().st_mode & 0o777, 0o600)
+
+                st1 = foco.cmd_status(state_file)
+                self.assertTrue(st1["active"])
+                self.assertEqual(st1["pid"], r1["pid"])
+                self.assertTrue(st1["dbus_inhibited"])
+
+                r2 = foco.cmd_enable(state_file, "Teste Pomodoro", watch_pid=os.getpid(), max_seconds=30)
+                self.assertTrue(r2["ok"])
+                self.assertTrue(r2["inhibited"])
+                self.assertTrue(r2["already_active"])
+                self.assertEqual(r2["pid"], r1["pid"])
+
+                r3 = foco.cmd_disable(state_file)
+                self.assertTrue(r3["ok"])
+                self.assertFalse(r3["inhibited"])
+                self.assertTrue(r3["was_active"])
+                self.assertFalse(state_file.exists())
+                self.assertFalse(foco._is_foco_pid(r1["pid"]))
+
+                st2 = foco.cmd_status(state_file)
+                self.assertFalse(st2["active"])
+                self.assertIsNone(st2["pid"])
+                self.assertEqual(st2["dbus_inhibited"], before)
+            finally:
+                foco.cmd_disable(state_file)
+
+
+class TestAudioJs(unittest.TestCase):
+    def test_audio_js_syntax_and_halt_for_focus(self):
+        audio_js = CODE_DIR.parent / "ui" / "audio" / "audio.js"
+        chk = subprocess.run(["node", "--check", str(audio_js)], capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[1], "utf8");
+
+class FakeAudio {
+  constructor() {
+    this.src = "";
+    this.paused = true;
+    this.currentTime = 0;
+    this.duration = 180;
+    this.preload = "auto";
+    this._listeners = {};
+  }
+  getAttribute(k) { return k === "src" ? (this.src || null) : null; }
+  removeAttribute(k) { if (k === "src") this.src = ""; }
+  load() {}
+  play() {
+    this.paused = false;
+    (this._listeners.play || []).forEach(fn => fn());
+    return Promise.resolve();
+  }
+  pause() {
+    this.paused = true;
+    (this._listeners.pause || []).forEach(fn => fn());
+  }
+  addEventListener(ev, fn) {
+    (this._listeners[ev] = this._listeners[ev] || []).push(fn);
+  }
+}
+
+function makeParam(val) {
+  return {
+    value: val,
+    cancelScheduledValues() {},
+    setValueAtTime(v) { this.value = v; },
+    linearRampToValueAtTime(v) { this.value = v; },
+    exponentialRampToValueAtTime(v) { this.value = v; },
+  };
+}
+
+class FakeAudioContext {
+  constructor() {
+    this.currentTime = 1.0; this.sampleRate = 44100; this.state = "running"; this.destination = {};
+    this.oscCount = 0; this.disconnectedCount = 0;
+    globalThis._lastAudioCtx = this;
+  }
+  resume() { return Promise.resolve(); }
+  createGain() {
+    const self = this;
+    return { gain: makeParam(1), connect() {}, disconnect() { self.disconnectedCount++; } };
+  }
+  createBiquadFilter() { return { type: "", frequency: { value: 0 }, Q: { value: 0 }, gain: makeParam(0), connect() {} }; }
+  createDynamicsCompressor() { return { threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}, connect() {} }; }
+  createAnalyser() { return { fftSize: 2048, frequencyBinCount: 1024, getByteFrequencyData() {} }; }
+  createMediaElementSource() { return { connect() {} }; }
+  createOscillator() {
+    const self = this;
+    this.oscCount++;
+    return {
+      type: "sine",
+      frequency: makeParam(440),
+      onended: null,
+      connect() {},
+      disconnect() { self.disconnectedCount++; },
+      start() {},
+      stop() { if (typeof this.onended === "function") this.onended(); }
+    };
+  }
+}
+
+const fakeCtx2d = {
+  clearRect() {}, beginPath() {}, roundRect() {}, save() {}, restore() {}, fill() {},
+  createLinearGradient() { return { addColorStop() {} }; }
+};
+const fakeCanvas = { clientWidth: 300, clientHeight: 50, width: 300, height: 50, getContext: () => fakeCtx2d };
+const doc = { title: "", hidden: false, getElementById: () => fakeCanvas, addEventListener() {} };
+
+const sandbox = {
+  console, Math, JSON, Date, Number, String, Array, Object, Boolean, Uint8Array, Float32Array,
+  performance: { now: () => 1000 },
+  devicePixelRatio: 1,
+  requestAnimationFrame: () => 0,
+  addEventListener: () => {},
+  setTimeout, clearTimeout, setInterval, clearInterval,
+  Audio: FakeAudio,
+  AudioContext: FakeAudioContext,
+  document: doc,
+  window: {},
+};
+sandbox.window = sandbox;
+vm.runInNewContext(code, sandbox);
+
+const tracks = [
+  { url: "file:///a.opus", name: "Artista A - Faixa 1", lufs: -14 },
+  { url: "file:///b.opus", name: "Artista B - Faixa 2", lufs: -14 },
+];
+sandbox.wp.setSettings({ volume: 0.6, shuffle: false, repeatCount: 0, autoplay: false, visualizer: true, reactive: true, eqEnabled: false, eqBands: [0,0,0,0,0], accent: "#7fc4ff", visible: true, pomodoroActive: false });
+sandbox.wp.setPlaylist(tracks, { startPlaying: true });
+let st = JSON.parse(doc.title);
+if (!st.playing) throw new Error("Esperava playing=true apos startPlaying");
+const beforeUrl = st.url;
+
+sandbox.wp.command("seek", 0.25);
+sandbox.wp.command("haltForFocus");
+st = JSON.parse(doc.title);
+if (st.playing) throw new Error("Esperava playing=false apos haltForFocus");
+if (st.bass !== 0) throw new Error("Esperava bass=0 apos haltForFocus");
+if (st.url !== beforeUrl) throw new Error("Esperava faixa preservada apos haltForFocus");
+if (Math.abs(st.pos - 45) > 0.1) throw new Error("Esperava posicao preservada (45s), veio " + st.pos);
+
+// Autoplay nao pode disparar enquanto pomodoroActive=true
+sandbox.wp.setSettings({ volume: 0.6, shuffle: false, repeatCount: 0, autoplay: true, visualizer: true, reactive: true, eqEnabled: false, eqBands: [0,0,0,0,0], accent: "#7fc4ff", visible: true, pomodoroActive: true });
+sandbox.wp.setPlaylist(tracks, {});
+st = JSON.parse(doc.title);
+if (st.playing) throw new Error("Autoplay nao deve tocar com pomodoroActive=true");
+
+// Sons do Pomodoro: inicio, fim de foco (cristal), fim de pausa (marimba) e alias chime
+const beforeOsc = globalThis._lastAudioCtx ? globalThis._lastAudioCtx.oscCount : 0;
+sandbox.wp.command("pomoSound", { kind: "start", style: "sino", volume: 0.7 });
+sandbox.wp.command("pomoSound", { kind: "end_focus", style: "cristal", volume: 0.8 });
+sandbox.wp.command("pomoSound", { kind: "end_break", style: "marimba", volume: 0.6 });
+sandbox.wp.command("chime");
+const c = globalThis._lastAudioCtx;
+if (!c || (c.oscCount - beforeOsc) < 16) throw new Error("Esperava osciladores criados para os 4 eventos Pomodoro");
+if (c.disconnectedCount < 32) throw new Error("Esperava cleanup disconnect dos nos de audio");
+console.log("OK");
+"""
+        res = subprocess.run(["node", "-e", harness, str(audio_js)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(res.stdout.strip(), "OK")
 
 
 if __name__ == "__main__":
