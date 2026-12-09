@@ -27,7 +27,12 @@ Item {
             antigravity: ["antigravity"],
             claude: ["claude"],
             nod: ["io.n8n.nod", "nod"],
-            minerva: ["minerva", "auren"]
+            minerva: ["minerva", "auren"],
+            codex: ["chatgpt"],
+            chatgpt: ["chatgpt"],
+            copilot: ["copilot"],
+            deepseek: ["deepseek"],
+            cursor: ["cursor"]
         };
         const needles = matchers[String(agentId || "").toLowerCase()];
         if (!needles)

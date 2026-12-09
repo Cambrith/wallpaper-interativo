@@ -92,7 +92,7 @@ AGY_TOOL_MAP = {
     "notify_user": ("wait", "Aguardando você"),
 }
 
-FOCUSABLE_AGENTS = {"antigravity", "claude", "nod", "minerva"}
+FOCUSABLE_AGENTS = {"antigravity", "claude", "nod", "minerva", "codex", "chatgpt", "copilot", "deepseek", "cursor"}
 SCRATCH_DIR_RE = re.compile(r"(?:claude[-_/]scratch|scratch[-_]\d{4}[-_]\d{2}[-_]\d{2}[-_])", re.IGNORECASE)
 
 
@@ -151,7 +151,8 @@ def _read_proc_list():
             utime = int(fields[11]) if len(fields) > 11 else 0
             stime = int(fields[12]) if len(fields) > 12 else 0
             starttime = int(fields[19]) if len(fields) > 19 else 0
-            uptime_min = max(0, int((uptime_sec - (starttime / max(1, clk_tck))) / 60))
+            age_sec = max(0.0, uptime_sec - (starttime / max(1, clk_tck)))
+            uptime_min = int(age_sec / 60)
             try:
                 cwd = os.readlink(p / "cwd")
             except OSError:
@@ -166,6 +167,8 @@ def _read_proc_list():
                     "cwd": cwd,
                     "ticks": utime + stime,
                     "uptime_min": uptime_min,
+                    "start_ticks": starttime,
+                    "started_at": time.time() - age_sec,
                 }
             )
         except OSError:
@@ -376,6 +379,17 @@ def _launcher_specs():
     minerva_cmd = str(minerva_bin) if minerva_bin.exists() else shutil.which("minerva")
     if minerva_cmd:
         specs.append({"id": "minerva", "name": "Minerva", "mascot": "minerva", "cmd": [minerva_cmd]})
+
+    for aid, name, mascot, bin_name in (
+        ("codex", "Codex", "codex", "chatgpt"),
+        ("copilot", "Copilot", "copilot", "github-copilot-desktop"),
+        ("deepseek", "DeepSeek", "deepseek", "deepseek-harness-app"),
+        ("cursor", "Cursor", "cursor", "cursor"),
+    ):
+        local_bin = home / ".local" / "bin" / bin_name
+        cmd = str(local_bin) if local_bin.exists() else shutil.which(bin_name)
+        if cmd:
+            specs.append({"id": aid, "name": name, "mascot": mascot, "cmd": [cmd]})
 
     return specs
 
@@ -599,20 +613,29 @@ def _analyze_claude_jsonl(path, now, has_live_child=False):
     }
 
 
-def _find_claude_session_file(claude_dir, resume_id="", project_dir=""):
+def _find_claude_session_file(claude_dir, resume_id="", project_dir="", exclude=(), strict=False):
     proj_root = claude_dir / "projects"
     if not proj_root.exists():
         return None
     if resume_id:
         for hit in proj_root.glob(f"*/{resume_id}.jsonl"):
             return hit
+        if strict:
+            return None
     if project_dir:
         enc = _encode_claude_project(project_dir)
         cand = proj_root / enc
         if cand.exists():
-            files = sorted(cand.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+            files = sorted(
+                (f for f in cand.glob("*.jsonl") if f.stem not in exclude),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
             if files:
                 return files[0]
+    if strict:
+        # sem id nem pasta exata: não "pega emprestada" a sessão mais recente de outro projeto
+        return None
     try:
         dirs = sorted(
             (Path(e.path) for e in os.scandir(proj_root) if e.is_dir()),
@@ -965,55 +988,6 @@ def _analyze_agy_transcript(agy_dir, now, summaries=None, active_locks=None):
     }
 
 
-def _analyze_codex_session(codex_dir, cwd, now):
-    sess_root = codex_dir / "sessions"
-    project = _short_path_name(cwd) or "Codex"
-    if not sess_root.exists():
-        return "idle", "Pronto", project
-    files = []
-    for p in sess_root.rglob("*.jsonl"):
-        try:
-            files.append((p.stat().st_mtime, p))
-        except OSError:
-            continue
-    if not files:
-        return "idle", "Pronto", project
-    files.sort(reverse=True)
-    mtime, latest = files[0]
-    age = max(0.0, now - mtime)
-    if age > 120:
-        return "idle", "Pronto · terminal", project
-
-    lines, _ = _tail_lines(latest, max_bytes=24576)
-    state = "idle"
-    task = "Pronto · terminal"
-    for line in lines:
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        t = d.get("type")
-        pl = d.get("payload") if isinstance(d.get("payload"), dict) else {}
-        pt = pl.get("type")
-        if t == "event_msg" and pt == "task_complete":
-            state = "idle"
-            task = "Tarefa concluída"
-        elif t == "response_item" and pt in ("function_call", "custom_tool_call"):
-            name = str(pl.get("name") or "")
-            if "exec" in name or "shell" in name or "bash" in name:
-                state, task = "run", "Executando comando"
-            elif "apply" in name or "edit" in name or "write" in name:
-                state, task = "edit", "Editando arquivos"
-            else:
-                state, task = "read", "Analisando projeto"
-        elif t == "event_msg" and pt == "agent_reasoning":
-            state, task = "think", "Raciocinando"
-
-    if age > 20:
-        state = "idle"
-    return state, task, project
-
-
 def _analyze_nod_session(nod_dir, now, midnight_ts=0.0):
     empty = {
         "has_sessions": False,
@@ -1154,6 +1128,351 @@ def _analyze_nod_session(nod_dir, now, midnight_ts=0.0):
     }
 
 
+def _claude_registry(claude_dir):
+    """Lê ~/.claude/sessions/<pid>.json: id exato da sessão, pasta, nome e status (busy/idle) de cada processo."""
+    reg = {}
+    sess_dir = claude_dir / "sessions"
+    try:
+        it = list(os.scandir(sess_dir))
+    except OSError:
+        return reg
+    for e in it:
+        if not e.name.endswith(".json"):
+            continue
+        stem = e.name[:-5]
+        if not stem.isdigit():
+            continue
+        try:
+            data = json.loads(Path(e.path).read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            reg[int(stem)] = data
+    return reg
+
+
+def _claude_registry_entry(reg, proc):
+    data = reg.get(int(proc.get("pid") or 0))
+    if not data:
+        return None
+    ps = str(data.get("procStart") or "")
+    if ps and proc.get("start_ticks") is not None and ps != str(proc.get("start_ticks")):
+        return None  # PID reaproveitado por outro processo: registro antigo
+    return data
+
+
+CODEX_IGNORED_SUBCMDS = {
+    "app-server",
+    "mcp-server",
+    "mcp",
+    "login",
+    "logout",
+    "completion",
+    "debug",
+    "sandbox",
+    "features",
+    "apply",
+    "a",
+    "cloud",
+    "help",
+    "responses-api-proxy",
+    "proto",
+    "stdio-to-uds",
+    "generate-ts",
+    "generate-json-schema",
+}
+CODEX_SUBCMDS = CODEX_IGNORED_SUBCMDS | {"exec", "e", "resume", "fork", "review"}
+
+
+def _codex_subcmd(argv):
+    for a in (argv or [])[1:]:
+        if a in CODEX_SUBCMDS:
+            return a
+        if a in ("--version", "-V", "--help", "-h"):
+            return "help"
+    return ""
+
+
+def _codex_rollouts(codex_dir, now, max_age=6 * 3600, limit=24):
+    """Sessões recentes do Codex (CLI, app e extensão) com estado real do turno a partir do rollout."""
+    root = codex_dir / "sessions"
+    day_dirs = []
+    try:
+        for y in sorted((e for e in os.scandir(root) if e.is_dir()), key=lambda e: e.name, reverse=True)[:2]:
+            for m in sorted((e for e in os.scandir(y.path) if e.is_dir()), key=lambda e: e.name, reverse=True)[:2]:
+                for d in sorted((e for e in os.scandir(m.path) if e.is_dir()), key=lambda e: e.name, reverse=True)[:3]:
+                    day_dirs.append(d.path)
+    except OSError:
+        return []
+    files = []
+    for d in day_dirs:
+        try:
+            for e in os.scandir(d):
+                if e.name.endswith(".jsonl"):
+                    try:
+                        mt = e.stat().st_mtime
+                    except OSError:
+                        continue
+                    if now - mt <= max_age:
+                        files.append((mt, Path(e.path)))
+        except OSError:
+            continue
+    files.sort(reverse=True)
+    out = []
+    for mtime, path in files[:limit]:
+        meta = {}
+        try:
+            with path.open("rb") as f:
+                first = f.readline(262144)
+            d0 = json.loads(first.decode("utf-8", errors="ignore"))
+            if d0.get("type") == "session_meta" and isinstance(d0.get("payload"), dict):
+                meta = d0["payload"]
+        except (OSError, ValueError):
+            pass
+        lines, _ = _tail_lines(path, max_bytes=65536)
+        open_turn = None
+        state, task = "think", "Raciocinando"
+        title = ""
+        for line in lines:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            pl = d.get("payload") if isinstance(d.get("payload"), dict) else {}
+            t, pt = d.get("type"), pl.get("type")
+            if t == "event_msg" and pt == "task_started":
+                open_turn = True
+                state, task = "think", "Analisando pedido"
+            elif t == "event_msg" and pt in ("task_complete", "turn_aborted"):
+                open_turn = False
+            elif t == "event_msg" and pt in ("exec_approval_request", "apply_patch_approval_request", "request_user_input"):
+                state, task = "wait", "Aguardando aprovação"
+            elif t == "event_msg" and pt == "user_message" and isinstance(pl.get("message"), str):
+                txt = pl["message"].strip()
+                if txt and not txt.startswith("<"):
+                    title = txt.splitlines()[0]
+            elif t == "response_item" and pt in ("function_call", "custom_tool_call", "local_shell_call"):
+                name = str(pl.get("name") or "")
+                if "apply_patch" in name or "edit" in name or "write" in name:
+                    state, task = "edit", "Editando arquivos"
+                elif "exec" in name or "shell" in name or "bash" in name or pt == "local_shell_call":
+                    state, task = "run", "Executando comando"
+                else:
+                    state, task = "read", _clip(f"Usando {name}" if name else "Analisando projeto", 34)
+            elif t == "response_item" and pt == "reasoning":
+                state, task = "think", "Raciocinando"
+            elif t == "response_item" and pt == "message" and pl.get("role") == "assistant":
+                state, task = "think", "Respondendo"
+        cwd = str(meta.get("cwd") or "")
+        origin = str(meta.get("originator") or "")
+        started = 0.0
+        ts = str(meta.get("timestamp") or "")
+        if ts:
+            try:
+                started = datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                started = 0.0
+        out.append(
+            {
+                "id": str(meta.get("id") or path.stem),
+                "path": path,
+                "mtime": mtime,
+                "age": max(0.0, now - mtime),
+                "cwd": cwd,
+                "origin": origin,
+                "started": started,
+                "open": bool(open_turn),
+                "state": state,
+                "task": task,
+                "title": title,
+            }
+        )
+    return out
+
+
+def _codex_titles(codex_dir, ids):
+    if not ids:
+        return {}
+    db = codex_dir / "state_5.sqlite"
+    if not db.exists():
+        return {}
+    out = {}
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.3)
+        try:
+            q = "SELECT id, COALESCE(NULLIF(name,''), NULLIF(title,''), first_user_message) FROM threads WHERE id IN (%s)" % ",".join("?" * len(ids))
+            for tid, ttl in conn.execute(q, list(ids)):
+                if ttl:
+                    out[str(tid)] = str(ttl).strip().splitlines()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+    return out
+
+
+def _copilot_sessions(copilot_dir, now, max_age=6 * 3600, limit=8):
+    root = copilot_dir / "session-state"
+    cands = []
+    try:
+        for e in os.scandir(root):
+            if not e.is_dir():
+                continue
+            ev = Path(e.path) / "events.jsonl"
+            try:
+                mt = ev.stat().st_mtime
+            except OSError:
+                continue
+            if now - mt <= max_age:
+                cands.append((mt, Path(e.path)))
+    except OSError:
+        return []
+    cands.sort(reverse=True)
+    out = []
+    for mtime, sdir in cands[:limit]:
+        name, cwd = "", ""
+        try:
+            for ln in (sdir / "workspace.yaml").read_text(errors="ignore").splitlines():
+                if ln.startswith("name:"):
+                    name = ln.split(":", 1)[1].strip().strip('"')
+                elif ln.startswith("cwd:"):
+                    cwd = ln.split(":", 1)[1].strip().strip('"')
+        except OSError:
+            pass
+        lines, _ = _tail_lines(sdir / "events.jsonl", max_bytes=65536)
+        busy = False
+        shut = False
+        state, task = "think", "Pensando"
+        for line in lines:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            t = str(d.get("type") or "")
+            data = d.get("data") if isinstance(d.get("data"), dict) else {}
+            if t in ("assistant.turn_start", "user.message"):
+                busy, shut = True, False
+                state, task = "think", "Pensando"
+            elif t == "tool.execution_start":
+                busy = True
+                tn = str(data.get("toolName") or data.get("name") or "")
+                low = tn.lower()
+                if "edit" in low or "write" in low or "create" in low:
+                    state, task = "edit", "Editando arquivos"
+                elif "bash" in low or "shell" in low or "command" in low:
+                    state, task = "run", "Executando comando"
+                elif tn:
+                    state, task = "read", _clip(f"Usando {tn}", 34)
+            elif t in ("permission.requested", "user_input.requested", "external_tool.requested"):
+                state, task = "wait", "Aguardando você"
+            elif t in ("assistant.turn_end", "session.idle"):
+                busy = False
+            elif t == "session.shutdown":
+                busy, shut = False, True
+        out.append(
+            {
+                "id": sdir.name,
+                "mtime": mtime,
+                "age": max(0.0, now - mtime),
+                "title": name,
+                "cwd": "" if "/.copilot/chats/" in cwd else cwd,
+                "busy": busy,
+                "shutdown": shut,
+                "state": state,
+                "task": task,
+            }
+        )
+    return out
+
+
+def _dsh_sessions(dsh_dir, now, max_age=3600):
+    root = dsh_dir / "sessions"
+    out = []
+    try:
+        for wdir in os.scandir(root):
+            if not wdir.is_dir():
+                continue
+            for sdir in os.scandir(wdir.path):
+                if not sdir.is_dir() or not sdir.name.startswith("session-"):
+                    continue
+                best = 0.0
+                for f in os.scandir(sdir.path):
+                    if f.name.startswith("session.") and not f.name.endswith(".lock"):
+                        try:
+                            best = max(best, f.stat().st_mtime)
+                        except OSError:
+                            pass
+                if best and now - best <= max_age:
+                    out.append({"id": sdir.name[8:], "mtime": best, "age": now - best})
+    except OSError:
+        return []
+    out.sort(key=lambda x: x["mtime"], reverse=True)
+    return out
+
+
+# agentes CLI genéricos: nome do executável (ou trecho do caminho do script) -> (id, nome, mascote)
+GENERIC_CLI_AGENTS = (
+    (("cursor-agent",), "cursor-agent", "cursor", "Cursor Agent", "cursor"),
+    (("opencode",), "/opencode", "opencode", "OpenCode", "opencode"),
+    (("aider",), "/aider", "aider", "Aider", "aider"),
+    (("goose",), "", "goose", "Goose", "goose"),
+    (("hermes",), "", "hermes", "Hermes", "hermes"),
+    (("qwen",), "@qwen-code/", "qwen", "Qwen Code", "qwen"),
+    (("kiro-cli", "kiro"), "", "kiro", "Kiro", "kiro"),
+    (("grok",), "@vibe-kit/grok", "grok", "Grok CLI", "grok"),
+    (("cline",), "/cline/", "cline", "Cline", "cline"),
+    (("amp",), "@sourcegraph/amp", "amp", "Amp", "amp"),
+    (("crush",), "", "crush", "Crush", "generic"),
+    (("windsurf",), "", "windsurf", "Windsurf", "windsurf"),
+    (("mistral-vibe", "vibe"), "mistral_vibe", "mistral", "Mistral Vibe", "mistral"),
+    (("pplx", "perplexity"), "", "perplexity", "Perplexity", "perplexity"),
+    (("pi",), "@mariozechner/pi", "pi", "Pi", "pi"),
+)
+
+
+STATE_RANK = {"wait": 5, "edit": 4, "run": 3, "read": 2, "think": 1, "idle": 0}
+
+
+def _group_agents(entries):
+    """Um mascote por agente: junta as sessões do mesmo agente e organiza suas tarefas dentro dele."""
+    groups = {}
+    for e in entries:
+        groups.setdefault(e["id"], []).append(e)
+    out = []
+    for aid, items in groups.items():
+        items.sort(key=lambda x: (-STATE_RANK.get(x["state"], 0), -float(x.get("_mtime") or 0.0), x.get("project") or ""))
+        lead = dict(items[0])
+        lead.pop("_mtime", None)
+        sessions = []
+        for it in items:
+            sessions.append(
+                {
+                    "key": it["key"],
+                    "state": it["state"],
+                    "state_label": it["state_label"],
+                    "project": it["project"],
+                    "title": it["title"],
+                    "task": it["task"],
+                    "focus": it["focus"],
+                    "meta": it["meta"],
+                    "resume_cmd": it["resume_cmd"],
+                    "cwd": it["cwd"],
+                    "subagents": it["subagents"],
+                    "steps_done": it["steps_done"],
+                    "steps_total": it["steps_total"],
+                }
+            )
+        lead["key"] = aid
+        lead["sessions"] = sessions
+        lead["count"] = len(sessions)
+        lead["active_count"] = sum(1 for s in sessions if s["state"] != "idle")
+        lead["subagents"] = sum(int(s["subagents"] or 0) for s in sessions)
+        lead["uptime_min"] = max(int(it.get("uptime_min") or 0) for it in items)
+        out.append(lead)
+    out.sort(key=lambda a: (a["state"] == "idle", a["priority"], a["name"]))
+    return out
+
+
 def _shallow_latest_mtime(path, max_depth=2):
     best = 0.0
     if not path.exists():
@@ -1225,6 +1544,8 @@ def collect_agents(
     agy_dir=None,
     codex_dir=None,
     nod_dir=None,
+    copilot_dir=None,
+    dsh_dir=None,
     cpu_cache_path=CPU_CACHE,
     now=None,
 ):
@@ -1233,6 +1554,8 @@ def collect_agents(
     agy_dir = Path(agy_dir) if agy_dir else Path.home() / ".gemini" / "antigravity"
     codex_dir = Path(codex_dir) if codex_dir else Path.home() / ".codex"
     nod_dir = Path(nod_dir) if nod_dir else Path.home() / ".var" / "app" / "io.n8n.Nod"
+    copilot_dir = Path(copilot_dir) if copilot_dir else Path.home() / ".copilot"
+    dsh_dir = Path(dsh_dir) if dsh_dir else Path.home() / ".dsh"
 
     if procs is None:
         procs, clk_tck = _read_proc_list()
@@ -1368,23 +1691,33 @@ def collect_agents(
             claude_desktop_proc = p
 
     if claude_clis:
-        for p in claude_clis:
+        claude_reg = _claude_registry(claude_dir)
+        claimed_sids = set()
+        # processos com sessão conhecida primeiro: assim o fallback por pasta nunca "rouba" a sessão de outro
+        ordered = sorted(claude_clis, key=lambda q: 0 if _claude_registry_entry(claude_reg, q) else 1)
+        for p in ordered:
             cl = p["cmdline"]
-            m_res = re.search(r"--resume=([0-9a-fA-F-]+)", cl)
-            m_sid = re.search(r"--session-id=([0-9a-fA-F-]+)", cl)
+            reg = _claude_registry_entry(claude_reg, p)
+            m_res = re.search(r"--resume[= ]([0-9a-fA-F-]{36})", cl)
+            m_sid = re.search(r"--session-id[= ]([0-9a-fA-F-]{36})", cl)
             m_dir = re.search(r"--add-dir=([^\s]+)", cl)
-            rid = (m_res or m_sid).group(1) if (m_res or m_sid) else ""
-            proj_path = m_dir.group(1) if m_dir else (p.get("cwd") or "")
-            sfile = _find_claude_session_file(claude_dir, resume_id=rid, project_dir=proj_path)
+            rid = str((reg or {}).get("sessionId") or "") or ((m_res or m_sid).group(1) if (m_res or m_sid) else "")
+            reg_cwd = str((reg or {}).get("cwd") or "")
+            proj_path = m_dir.group(1) if m_dir else (reg_cwd or p.get("cwd") or "")
+            sfile = _find_claude_session_file(
+                claude_dir, resume_id=rid, project_dir=reg_cwd or p.get("cwd") or "", exclude=claimed_sids, strict=True
+            )
             has_live_child = _has_active_cli_child(p["pid"], children_by_ppid)
             if sfile:
+                claimed_sids.add(sfile.stem)
                 info = _analyze_claude_jsonl(sfile, now, has_live_child=has_live_child)
                 state, task, focus = info["state"], info["task"], info["focus"]
                 subs, proj_name = info["subagents"], info["project"]
                 title, meta, sid, cwd_full = info["title"], info["meta"], info["session_id"], info["cwd"]
                 steps_done, steps_total, steps = info["steps_done"], info["steps_total"], info["steps"]
+                s_mtime = info["mtime"]
             else:
-                state = "think" if (has_live_child or is_cpu_active(p, 8.0)) else "idle"
+                state = "think" if has_live_child else "idle"
                 task = "Sessão ativa" if state != "idle" else "Pronto"
                 focus = task
                 subs = 0
@@ -1392,35 +1725,50 @@ def collect_agents(
                 title, meta, sid = "", "", rid
                 cwd_full = "" if _is_scratch_workspace(proj_path) else proj_path
                 steps_done, steps_total, steps = 0, 0, []
+                s_mtime = 0.0
+            # status oficial do Claude Code (busy/idle) manda: evita falso "trabalhando" e falso "ocioso"
+            reg_status = str((reg or {}).get("status") or "").lower()
+            if reg_status == "busy":
+                if state == "idle":
+                    state, task = "think", "Trabalhando"
+                    focus = steps and focus or task
+            elif reg_status in ("idle", "ready"):
+                if state != "wait":
+                    state, task = "idle", "Pronto · aguardando pedido"
+            elif reg_status and any(w in reg_status for w in ("wait", "permission", "input", "approval")):
+                state, task = "wait", "Aguardando você"
+            if reg and reg.get("name"):
+                title = str(reg["name"]).strip()[:64]
+                if state == "idle":
+                    focus = title
             if m_dir and not _is_scratch_workspace(m_dir.group(1)):
                 proj_name = _short_path_name(m_dir.group(1))
             elif _is_scratch_workspace(proj_path):
                 proj_name = "Desktop"
                 cwd_full = ""
-            k = f"claude:{proj_name.lower()}"
-            put_agent(
-                k,
-                _build_entry(
-                    agent_id="claude",
-                    key=k,
-                    name="Claude",
-                    mascot="claude",
-                    state=state,
-                    project=proj_name,
-                    task=task,
-                    focus=focus,
-                    title=title,
-                    meta=meta,
-                    resume_cmd=f"claude --resume {sid}" if sid else "",
-                    cwd=cwd_full,
-                    subagents=subs,
-                    uptime_min=p.get("uptime_min", 0),
-                    priority=1,
-                    steps_done=steps_done,
-                    steps_total=steps_total,
-                    steps=steps,
-                ),
+            k = f"claude:{sid or p['pid']}"
+            entry = _build_entry(
+                agent_id="claude",
+                key=k,
+                name="Claude",
+                mascot="claude",
+                state=state,
+                project=proj_name,
+                task=task,
+                focus=focus,
+                title=title,
+                meta=meta,
+                resume_cmd=f"claude --resume {sid}" if sid else "",
+                cwd=cwd_full,
+                subagents=subs,
+                uptime_min=p.get("uptime_min", 0),
+                priority=1,
+                steps_done=steps_done,
+                steps_total=steps_total,
+                steps=steps,
             )
+            entry["_mtime"] = s_mtime
+            put_agent(k, entry)
     elif claude_desktop_proc and is_sustained_cpu(
         f"claude_desk:{claude_desktop_proc['pid']}",
         tree_cpu_pct(claude_desktop_proc["pid"], exclude_gpu=True),
@@ -1619,27 +1967,112 @@ def collect_agents(
             ),
         )
 
-    # 6) Codex CLI
+    # 6) Codex (CLI, app ChatGPT/Codex e extensão) — estado vem do rollout da sessão, nunca de pico de CPU
+    codex_procs = []
+    codex_host_alive = False
     for p in clean:
         argv0 = Path(p["argv"][0]).name if p.get("argv") else p["comm"]
         if argv0 == "codex" or p["comm"] == "codex":
-            st, task, proj = _analyze_codex_session(codex_dir, p.get("cwd", ""), now)
-            if st == "idle" and is_cpu_active(p, 2.5):
-                st, task = "run", "Executando tarefa"
+            sub = _codex_subcmd(p.get("argv"))
+            if sub in CODEX_IGNORED_SUBCMDS:
+                # app-server/mcp-server: serviço de apoio (daemon do app, extensão, MCP de outro agente)
+                if sub == "app-server":
+                    codex_host_alive = True
+                continue
+            codex_procs.append(p)
+    chatgpt_proc = next(
+        (
+            p
+            for p in clean
+            if (p.get("argv") and Path(p["argv"][0]).name in ("ChatGPT", "chatgpt"))
+            or "/opt/chatgpt/ChatGPT" in (p.get("cmdline") or "")
+        ),
+        None,
+    )
+    rollouts = _codex_rollouts(codex_dir, now) if (codex_procs or codex_host_alive or chatgpt_proc) else []
+    codex_titles = _codex_titles(codex_dir, [r["id"] for r in rollouts[:12]])
+    used_rollouts = set()
+
+    def codex_entry(key, state, task, project, title, cwd, uptime, mtime, resume=""):
+        e = _build_entry(
+            agent_id="codex",
+            key=key,
+            name="Codex",
+            mascot="codex",
+            state=state,
+            project=project,
+            task=task,
+            focus=(title if state == "idle" and title else task),
+            title=title,
+            resume_cmd=resume,
+            cwd=cwd,
+            uptime_min=uptime,
+            priority=6,
+        )
+        e["_mtime"] = mtime
+        put_agent(key, e)
+
+    def rollout_state(r):
+        # turno aberto e arquivo vivo = trabalhando; turno aberto mas parado há muito tempo = sessão travada/fechada
+        if r["open"] and r["age"] <= 900:
+            return r["state"], r["task"]
+        return "idle", "Pronto"
+
+    for p in sorted(codex_procs, key=lambda q: -float(q.get("started_at") or 0.0)):
+        pcwd = p.get("cwd") or ""
+        started = float(p.get("started_at") or 0.0)
+        match = next(
+            (
+                r
+                for r in rollouts
+                if r["id"] not in used_rollouts and r["cwd"] == pcwd and (not started or not r["started"] or r["started"] >= started - 120)
+            ),
+            None,
+        )
+        proj = _short_path_name(pcwd) or "Codex"
+        if match:
+            used_rollouts.add(match["id"])
+            st, task = rollout_state(match)
+            ttl = codex_titles.get(match["id"]) or match["title"]
+            codex_entry(f"codex:{match['id']}", st, task, proj, _clip(ttl, 64), pcwd, p.get("uptime_min", 0), match["mtime"], f"codex resume {match['id']}")
+        else:
+            codex_entry(f"codex:pid{p['pid']}", "idle", "Terminal pronto", proj, "", pcwd, p.get("uptime_min", 0), 0.0)
+
+    # sessões do app/extensão: só quando o turno está realmente aberto (ou terminou há pouco, com o app aberto)
+    if codex_host_alive or chatgpt_proc:
+        for r in rollouts:
+            if r["id"] in used_rollouts or r["origin"] == "codex_exec":
+                continue
+            st, task = rollout_state(r)
+            if st == "idle" and not (chatgpt_proc and r["age"] <= 300):
+                continue
+            used_rollouts.add(r["id"])
+            proj = "Desktop" if _is_scratch_workspace(r["cwd"]) else (_short_path_name(r["cwd"]) or "Codex")
+            ttl = codex_titles.get(r["id"]) or r["title"]
+            codex_entry(f"codex:{r['id']}", st, task, proj, _clip(ttl, 64), r["cwd"], (chatgpt_proc or {}).get("uptime_min", 0), r["mtime"])
+
+    # ChatGPT (conversa no app): só com CPU alta e sustentada da árvore do app e sem Codex rodando nele
+    if chatgpt_proc and not any(e["id"] == "codex" and e["state"] != "idle" for e in entries.values()):
+        if is_sustained_cpu(
+            f"chatgpt:{chatgpt_proc['pid']}",
+            tree_cpu_pct(chatgpt_proc["pid"], exclude_gpu=True),
+            threshold_pct=15.0,
+            min_streak=3,
+            burst_pct=45.0,
+        ):
             put_agent(
-                f"codex:{proj.lower()}",
+                "chatgpt",
                 _build_entry(
-                    agent_id="codex",
-                    key=f"codex:{proj.lower()}",
-                    name="Codex",
-                    mascot="codex",
-                    state=st,
-                    project=proj,
-                    task=task,
-                    focus=task,
-                    cwd=p.get("cwd", ""),
-                    uptime_min=p.get("uptime_min", 0),
-                    priority=6,
+                    agent_id="chatgpt",
+                    key="chatgpt",
+                    name="ChatGPT",
+                    mascot="chatgpt",
+                    state="think",
+                    project="Aplicativo",
+                    task="Respondendo",
+                    focus="Respondendo no aplicativo",
+                    uptime_min=chatgpt_proc.get("uptime_min", 0),
+                    priority=9,
                 ),
             )
 
@@ -1668,39 +2101,132 @@ def collect_agents(
                 ),
             )
 
-    # 8) Outros agentes CLI/Desktop quando abertos interativamente
-    for p in clean:
-        argv0 = Path(p["argv"][0]).name if p.get("argv") else p["comm"]
-        cl = p["cmdline"]
-        if argv0 in ("cursor-agent", "github-copilot-desktop") or (argv0 == "dsh" and " web " not in cl):
-            label = "Copilot" if "copilot" in argv0 else ("DeepSeek" if argv0 == "dsh" else "Cursor Agent")
-            cpu_on = is_cpu_active(p, 2.0)
-            proj = _short_path_name(p.get("cwd")) or label
-            st = "run" if cpu_on else "idle"
-            task = "Trabalhando" if cpu_on else "Aberto · pronto"
+    # 8) GitHub Copilot (app desktop e CLI) — estado pelos eventos da sessão
+    copilot_proc = next(
+        (
+            p
+            for p in clean
+            if p.get("argv")
+            and (Path(p["argv"][0]).name in ("github-copilot-desktop", "copilot") or "@github/copilot" in p["cmdline"])
+        ),
+        None,
+    )
+    if copilot_proc:
+        cp_sessions = _copilot_sessions(Path(copilot_dir), now)
+        shown = 0
+        for cs in cp_sessions:
+            working = cs["busy"] and not cs["shutdown"] and cs["age"] <= 900
+            if not working and (shown > 0 or cs["age"] > 1800):
+                continue
+            st, task = (cs["state"], cs["task"]) if working else ("idle", "Aberto · pronto")
+            k = f"copilot:{cs['id']}"
+            e = _build_entry(
+                agent_id="copilot",
+                key=k,
+                name="Copilot",
+                mascot="copilot",
+                state=st,
+                project=_short_path_name(cs["cwd"]) or "Copilot",
+                task=task,
+                focus=(cs["title"] if st == "idle" and cs["title"] else task),
+                title=_clip(cs["title"], 64),
+                cwd=cs["cwd"],
+                uptime_min=copilot_proc.get("uptime_min", 0),
+                priority=7,
+            )
+            e["_mtime"] = cs["mtime"]
+            put_agent(k, e)
+            shown += 1
+        if not shown:
             put_agent(
-                f"{argv0}:{proj.lower()}",
+                "copilot:app",
                 _build_entry(
-                    agent_id=argv0,
-                    key=f"{argv0}:{proj.lower()}",
-                    name=label,
-                    mascot="generic",
-                    state=st,
-                    project=proj,
-                    task=task,
-                    focus=task,
-                    cwd=p.get("cwd", ""),
-                    uptime_min=p.get("uptime_min", 0),
-                    priority=8,
+                    agent_id="copilot",
+                    key="copilot:app",
+                    name="Copilot",
+                    mascot="copilot",
+                    state="idle",
+                    project="Copilot",
+                    task="Aberto · pronto",
+                    uptime_min=copilot_proc.get("uptime_min", 0),
+                    priority=7,
                 ),
             )
 
+    # 9) DeepSeek Harness — o serviço `dsh web` fica sempre ligado; trabalho real = sessão sendo gravada agora
+    dsh_cli = [p for p in clean if p.get("argv") and Path(p["argv"][0]).name == "dsh" and " web" not in p["cmdline"]]
+    dsh_alive = bool(dsh_cli) or any("@deepseek-ai/dsh" in (p.get("cmdline") or "") for p in clean)
+    dsh_list = _dsh_sessions(Path(dsh_dir), now) if dsh_alive else []
+    if dsh_list or dsh_cli:
+        for ds in dsh_list[:3]:
+            if ds["age"] <= 20:
+                st, task = "think", "Trabalhando"
+            elif ds["age"] <= 600 or dsh_cli:
+                st, task = "idle", "Pronto"
+            else:
+                continue
+            k = f"deepseek:{ds['id']}"
+            e = _build_entry(
+                agent_id="deepseek",
+                key=k,
+                name="DeepSeek",
+                mascot="deepseek",
+                state=st,
+                project="Harness",
+                task=task,
+                focus=task,
+                priority=8,
+            )
+            e["_mtime"] = ds["mtime"]
+            put_agent(k, e)
+            if st == "idle":
+                break
+
+    # 10) Outros agentes CLI (Cursor Agent, OpenCode, Aider, Goose, Qwen, Kiro…): CPU sustentada, não pico isolado
+    for p in clean:
+        argv = p.get("argv") or []
+        argv0 = Path(argv[0]).name if argv else p["comm"]
+        cl = p["cmdline"]
+        spec = None
+        for names, needle, aid, label, mascot in GENERIC_CLI_AGENTS:
+            if argv0 in names or p["comm"] in names or (needle and needle in cl and argv0 in ("node", "bun", "python3", "python", "deno")):
+                spec = (aid, label, mascot)
+                break
+        if not spec:
+            continue
+        aid, label, mascot = spec
+        if " mcp" in cl or "--mcp" in cl or " acp" in cl:
+            continue
+        proj = _short_path_name(p.get("cwd")) or label
+        busy = is_sustained_cpu(f"cli:{p['pid']}", tree_cpu_pct(p["pid"], exclude_gpu=True), threshold_pct=3.0, min_streak=2, burst_pct=25.0)
+        st = "run" if busy else "idle"
+        task = "Trabalhando" if busy else "Aberto · pronto"
+        k = f"{aid}:{p['pid']}"
+        put_agent(
+            k,
+            _build_entry(
+                agent_id=aid,
+                key=k,
+                name=label,
+                mascot=mascot,
+                state=st,
+                project=proj,
+                task=task,
+                focus=task,
+                cwd=p.get("cwd", ""),
+                uptime_min=p.get("uptime_min", 0),
+                priority=10,
+            ),
+        )
+
     _save_cpu_cache(cpu_cache_path, now, new_ticks, new_streaks)
 
-    agents = sorted(entries.values(), key=lambda a: (a["state"] == "idle", a["priority"], a["name"], a["project"]))
-    waiting = sum(1 for a in agents if a["state"] == "wait")
-    working = sum(1 for a in agents if a["state"] not in ("idle", "wait"))
-    idle_count = sum(1 for a in agents if a["state"] == "idle")
+    # contagens por sessão (tarefas reais); a lista mostrada é agrupada: um mascote por agente
+    all_sessions = list(entries.values())
+    waiting = sum(1 for a in all_sessions if a["state"] == "wait")
+    working = sum(1 for a in all_sessions if a["state"] not in ("idle", "wait"))
+    idle_count = sum(1 for a in all_sessions if a["state"] == "idle")
+    agents = _group_agents(all_sessions)
 
     sessions_today = nod_info.get("sessions_today", 0)
 
@@ -1776,6 +2302,7 @@ def collect_agents(
         "waiting": waiting,
         "launchers": _available_launchers(),
         "summary": {
+            "sessions": len(all_sessions),
             "sessions_today": sessions_today,
             "working": working,
             "waiting": waiting,

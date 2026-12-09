@@ -26,6 +26,8 @@ Movable {
     readonly property bool compact: cfg.AgentsStyle === "compacto"
 
     readonly property int workingCount: {
+        if (summary.working !== undefined)
+            return Number(summary.working || 0);
         let n = 0;
         for (let i = 0; i < list.length; i++) {
             const st = list[i].state || "idle";
@@ -105,7 +107,9 @@ Movable {
     }
 
     function mascotSource(mascot, st, tick) {
-        const known = ["claude", "antigravity", "nod", "minerva_dev", "minerva", "codex", "gemini", "generic"];
+        const known = ["claude", "antigravity", "nod", "minerva_dev", "minerva", "codex", "gemini", "generic",
+                       "deepseek", "copilot", "cursor", "chatgpt", "opencode", "hermes", "goose", "windsurf", "kiro",
+                       "warp", "perplexity", "mistral", "qwen", "pi", "aider", "grok", "cline", "amp"];
         const name = known.indexOf(mascot) >= 0 ? mascot : "generic";
         let pose = "idle";
         if (st === "edit" || st === "read" || st === "run" || st === "think") {
@@ -161,9 +165,15 @@ Movable {
                     const a = aw.hoveredAgent;
                     if (!a) return "";
                     const parts = [a.name || ""];
-                    if (a.project && String(a.project).toLowerCase() !== String(a.name || "").toLowerCase())
-                        parts.push(a.project);
-                    parts.push(aw.stateBadge(a.state));
+                    const n = Number(a.count || 1);
+                    if (n > 1) {
+                        const act = Number(a.active_count || 0);
+                        parts.push(act > 0 ? `${act} de ${n} sessões ativas` : `${n} sessões`);
+                    } else {
+                        if (a.project && String(a.project).toLowerCase() !== String(a.name || "").toLowerCase())
+                            parts.push(a.project);
+                        parts.push(aw.stateBadge(a.state));
+                    }
                     return parts.filter(Boolean).join(" · ");
                 }
                 color: aw.t.ink
@@ -238,8 +248,8 @@ Movable {
                         : Qt.rgba(aw.t.accent.r, aw.t.accent.g, aw.t.accent.b, 0.25)
                     Kirigami.Icon {
                         anchors.centerIn: parent
-                        width: 16
-                        height: 16
+                        width: 18
+                        height: 18
                         source: Qt.resolvedUrl("../assets/agents/ai_icon.svg")
                         isMask: true
                         color: aw.host.agentsWaiting > 0 ? "#fbbf24" : aw.t.accent
@@ -449,6 +459,31 @@ Movable {
                                     : ""
                                 smooth: false
                                 mirror: !actor.isWorking && actor.walkingLeft
+                            }
+
+                            // contador de sessões quando o mesmo agente tem várias tarefas abertas
+                            Rectangle {
+                                readonly property int n: actor.agent ? Number(actor.agent.count || 1) : 1
+                                readonly property int act: actor.agent ? Number(actor.agent.active_count || 0) : 0
+                                visible: n > 1
+                                x: parent.width - width / 2 - 2
+                                y: parent.height - 12
+                                width: Math.max(14, cntTxt.implicitWidth + 7)
+                                height: 13
+                                radius: 6.5
+                                color: act > 0 ? aw.stateColor(actor.st) : Qt.rgba(0.14, 0.17, 0.25, 0.95)
+                                border.width: 1
+                                border.color: Qt.rgba(0.03, 0.045, 0.08, 0.9)
+                                Text {
+                                    id: cntTxt
+                                    anchors.centerIn: parent
+                                    text: parent.act > 0 && parent.act < parent.n ? `${parent.act}/${parent.n}` : `${parent.n}`
+                                    color: parent.act > 0 ? "#0b1020" : "#e2e8f0"
+                                    font.family: aw.t.font
+                                    font.pixelSize: 9
+                                    font.weight: Font.Bold
+                                    font.features: { "tnum": 1 }
+                                }
                             }
 
                             // balão de atenção (!) ou pensando (…)
@@ -689,7 +724,14 @@ Movable {
                             readonly property bool hasDistinctTitle: !!(modelData.title && modelData.title !== lineTwo)
                             readonly property int stepsDone: Number(modelData.steps_done || 0)
                             readonly property int stepsTotal: Number(modelData.steps_total || 0)
-                            readonly property var stepItems: Array.isArray(modelData.steps) ? modelData.steps.slice(0, 3) : []
+                            readonly property var stepItems: (modelData.steps && modelData.steps.length !== undefined) ? Array.prototype.slice.call(modelData.steps, 0, 3) : []
+                            readonly property var sessions: (modelData.sessions && modelData.sessions.length !== undefined) ? Array.prototype.slice.call(modelData.sessions) : []
+                            readonly property bool multi: sessions.length > 1
+                            readonly property var activeSessions: sessions.filter(x => x.state !== "idle")
+                            readonly property var idleSessions: sessions.filter(x => x.state === "idle")
+                            // no modo recolhido mostra só as tarefas em andamento; expandido mostra todas
+                            readonly property var shownSessions: !multi ? [] : (expanded ? sessions.slice(0, 8) : (activeSessions.length > 0 ? activeSessions.slice(0, 4) : sessions.slice(0, 1)))
+                            readonly property int hiddenSessions: multi ? sessions.length - shownSessions.length : 0
 
                             Layout.fillWidth: true
                             Layout.preferredHeight: cardCol.implicitHeight + 11
@@ -736,9 +778,13 @@ Movable {
                                     }
 
                                     Text {
-                                        visible: rowCard.projName !== ""
+                                        visible: rowCard.multi || rowCard.projName !== ""
                                         Layout.fillWidth: true
-                                        text: `· ${rowCard.projName}`
+                                        text: rowCard.multi
+                                            ? (rowCard.activeSessions.length > 0
+                                                ? `· ${rowCard.activeSessions.length} de ${rowCard.sessions.length} sessões ativas`
+                                                : `· ${rowCard.sessions.length} sessões abertas`)
+                                            : `· ${rowCard.projName}`
                                         color: aw.t.inkFaint
                                         font.family: aw.t.font
                                         font.pixelSize: 11
@@ -746,12 +792,12 @@ Movable {
                                     }
 
                                     Item {
-                                        visible: rowCard.projName === ""
+                                        visible: !rowCard.multi && rowCard.projName === ""
                                         Layout.fillWidth: true
                                     }
 
                                     Text {
-                                        visible: rowCard.stepsTotal > 0
+                                        visible: !rowCard.multi && rowCard.stepsTotal > 0
                                         text: `${rowCard.stepsDone}/${rowCard.stepsTotal}`
                                         color: aw.t.inkDim
                                         font.family: aw.t.font
@@ -776,8 +822,9 @@ Movable {
                                     }
                                 }
 
-                                // linha 2: sempre visível com a tarefa/foco concreto
+                                // linha 2: tarefa/foco concreto (com várias sessões vira a lista organizada abaixo)
                                 Text {
+                                    visible: !rowCard.multi
                                     Layout.fillWidth: true
                                     text: rowCard.lineTwo
                                     color: rowCard.modelData.state === "wait" ? "#fef08a" : aw.t.inkDim
@@ -786,9 +833,76 @@ Movable {
                                     elide: Text.ElideRight
                                 }
 
+                                // tarefas de cada sessão do mesmo agente, organizadas (ativas primeiro)
+                                ColumnLayout {
+                                    visible: rowCard.multi
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Repeater {
+                                        model: rowCard.shownSessions
+                                        delegate: RowLayout {
+                                            id: sessRow
+                                            required property var modelData
+                                            readonly property color sc: aw.stateColor(modelData.state)
+                                            readonly property string label: {
+                                                const t = String(modelData.title || "").trim();
+                                                const p = String(modelData.project || "").trim();
+                                                return t || p || "Sessão";
+                                            }
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Rectangle {
+                                                Layout.preferredWidth: 3
+                                                Layout.preferredHeight: 12
+                                                radius: 1.5
+                                                color: sessRow.modelData.state === "idle" ? Qt.rgba(1, 1, 1, 0.14) : sessRow.sc
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 60
+                                                text: sessRow.label
+                                                color: sessRow.modelData.state === "idle" ? aw.t.inkDim : aw.t.ink
+                                                font.family: aw.t.font
+                                                font.pixelSize: 11
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                Layout.maximumWidth: 150
+                                                text: {
+                                                    const m = sessRow.modelData;
+                                                    if (m.state === "idle")
+                                                        return m.project && m.project !== sessRow.label ? m.project : "Pronto";
+                                                    const sd = Number(m.steps_done || 0), stt = Number(m.steps_total || 0);
+                                                    return (stt > 0 ? `${sd}/${stt} · ` : "") + (m.task || aw.stateBadge(m.state));
+                                                }
+                                                color: sessRow.modelData.state === "wait" ? "#fef08a" : (sessRow.modelData.state === "idle" ? aw.t.inkFaint : sessRow.sc)
+                                                font.family: aw.t.font
+                                                font.pixelSize: 10
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        visible: rowCard.hiddenSessions > 0
+                                        Layout.leftMargin: 9
+                                        text: {
+                                            const n = rowCard.hiddenSessions;
+                                            const allIdle = rowCard.activeSessions.length <= rowCard.shownSessions.filter(x => x.state !== "idle").length;
+                                            if (!allIdle) return `+${n} ${n === 1 ? "sessão" : "sessões"}`;
+                                            return n === 1 ? "+1 sessão pronta" : `+${n} sessões prontas`;
+                                        }
+                                        color: aw.t.inkFaint
+                                        font.family: aw.t.font
+                                        font.pixelSize: 10
+                                    }
+                                }
+
                                 // barra fina de progresso quando há etapas rastreadas
                                 Rectangle {
-                                    visible: rowCard.stepsTotal > 0
+                                    visible: !rowCard.multi && rowCard.stepsTotal > 0
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 2
                                     radius: 1
@@ -805,7 +919,7 @@ Movable {
 
                                 // título completo da conversa quando diferente do foco (modo expandido)
                                 Text {
-                                    visible: rowCard.expanded && rowCard.hasDistinctTitle
+                                    visible: rowCard.expanded && !rowCard.multi && rowCard.hasDistinctTitle
                                     Layout.fillWidth: true
                                     Layout.topMargin: 2
                                     text: rowCard.modelData.title || ""
@@ -817,7 +931,7 @@ Movable {
 
                                 // prévia do checklist de etapas (modo expandido)
                                 ColumnLayout {
-                                    visible: rowCard.expanded && rowCard.stepItems.length > 0
+                                    visible: rowCard.expanded && !rowCard.multi && rowCard.stepItems.length > 0
                                     Layout.fillWidth: true
                                     Layout.topMargin: 2
                                     spacing: 2

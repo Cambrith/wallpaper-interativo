@@ -4,6 +4,8 @@ import struct
 import zlib
 from pathlib import Path
 
+from sprites_extra import extra_mascots
+
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "package" / "contents" / "assets" / "agents"
 
 
@@ -652,63 +654,6 @@ def generate_mascots():
         },
     )
 
-    # 6) Codex CLI (OpenAI) — Cubo terminal esmeralda/menta com >_
-    mascots["codex"] = make_sprite_frames(
-        {
-            "L": _hex("#6ee7b7"),
-            "G": _hex("#10a37f"),
-            "D": _hex("#065f46"),
-            "V": _hex("#0a1612"),
-            "W": _hex("#a7f3d0"),
-        },
-        [
-            "................",
-            "...LLLLLLLLLL...",
-            "..GGGGGGGGGGGG..",
-            "..GGVVVVVVVVGG..",
-            "..GGVWVVVVVVGG..",
-            "..GGVVWVVWWVGG..",
-            "..GGVVVVVVVVGG..",
-            "..DDDDDDDDDDDD..",
-        ],
-        [
-            "..LGGGGGGGGGGL..",
-            "..DGGWWDDWWGGD..",
-            "...DDGGGGGGDD...",
-            "....DDDDDDDD....",
-        ],
-        [
-            ".LLGGGGGGGGGG...",
-            ".D.GGWWDDWWGGD..",
-            "...DDGGGGGGDD...",
-            "....DDDDDDDD....",
-        ],
-        [
-            "...GGGGGGGGGGLL.",
-            "..DGGWWDDWWGG.D.",
-            "...DDGGGGGGDD...",
-            "....DDDDDDDD....",
-        ],
-        [
-            "....DD....DD....",
-            "....GG....GG....",
-            "...LL......LL...",
-            "................",
-        ],
-        [
-            "...DD......DD...",
-            "...GG......GG...",
-            "..LL............",
-            "................",
-        ],
-        [
-            "....DD....DD....",
-            ".....GG..GG.....",
-            "............LL..",
-            "................",
-        ],
-    )
-
     # 7) Gemini CLI — Estrela 4 pontas com gradiente azul -> violeta -> ciano
     gem_pal = {
         "W": _hex("#e0e7ff"),
@@ -840,6 +785,10 @@ def generate_mascots():
             "................",
         ],
     )
+
+    # mascotes extras: Codex (pet oficial do app), DeepSeek, Copilot, Cursor, ChatGPT e robôs por cor de marca
+    for name, (pal, rows) in extra_mascots().items():
+        mascots[name] = make_full_frames(pal, rows)
 
     for name, frames in mascots.items():
         for state, (w, h, canvas) in frames.items():

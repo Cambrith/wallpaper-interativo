@@ -1132,6 +1132,82 @@ class TestAgentes(unittest.TestCase):
             )
             self.assertEqual(res["agents"], [])
 
+    def _collect(self, root, procs, now, **kw):
+        return agentes.collect_agents(
+            procs=procs, clk_tck=100, claude_dir=root / ".claude", agy_dir=root / ".agy", codex_dir=root / ".codex",
+            nod_dir=root / ".nod", copilot_dir=root / ".copilot", dsh_dir=root / ".dsh", cpu_cache_path=root / "cpu.json", now=now, **kw
+        )
+
+    def test_claude_sessions_grouped_with_registry_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            proj = root / ".claude" / "projects" / "-home-u-app"
+            proj.mkdir(parents=True)
+            (root / ".claude" / "sessions").mkdir(parents=True)
+            msg = {"type": "assistant", "cwd": "/home/u/app", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]}}
+            procs = []
+            for i, status in enumerate(("busy", "idle", "idle")):
+                sid = f"0000000{i}-0000-0000-0000-000000000000"
+                (proj / f"{sid}.jsonl").write_text(json.dumps(msg) + "\n")
+                pid = 700 + i
+                (root / ".claude" / "sessions" / f"{pid}.json").write_text(
+                    json.dumps({"pid": pid, "sessionId": sid, "cwd": "/home/u/app", "status": status, "name": f"Tarefa {i}", "procStart": str(5000 + i)})
+                )
+                procs.append({"pid": pid, "ppid": 1, "comm": "claude", "argv": ["claude"], "cmdline": "claude", "cwd": "/home/u/app", "ticks": 1, "uptime_min": 3, "start_ticks": 5000 + i})
+            res = self._collect(root, procs, now)
+            # três sessões do mesmo agente -> um único mascote/cartão com as tarefas organizadas
+            self.assertEqual(len(res["agents"]), 1)
+            claude = res["agents"][0]
+            self.assertEqual(claude["count"], 3)
+            self.assertEqual(claude["active_count"], 1)
+            self.assertEqual(claude["state"], "think")  # busy no registro, mesmo com end_turn no log
+            self.assertEqual(claude["sessions"][0]["title"], "Tarefa 0")
+            self.assertEqual({s["title"] for s in claude["sessions"]}, {"Tarefa 0", "Tarefa 1", "Tarefa 2"})
+            self.assertEqual(res["summary"]["working"], 1)
+
+            # PID reaproveitado (procStart diferente) não herda o status "busy" do registro antigo
+            procs[0]["start_ticks"] = 9999
+            res2 = self._collect(root, procs, now)
+            self.assertEqual(res2["agents"][0]["active_count"], 0)
+
+    def test_codex_app_server_and_mcp_are_not_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            cache = root / "cpu.json"
+            cache.write_text(json.dumps({"ts": now - 2.0, "ticks": {"810": 0, "811": 0}}))
+            procs = [
+                {"pid": 810, "ppid": 1, "comm": "codex", "argv": ["codex", "app-server"], "cmdline": "codex app-server", "cwd": "/", "ticks": 500, "uptime_min": 60},
+                {"pid": 811, "ppid": 1, "comm": "codex", "argv": ["codex", "mcp-server"], "cmdline": "codex mcp-server", "cwd": "/", "ticks": 500, "uptime_min": 60},
+            ]
+            res = self._collect(root, procs, now)
+            self.assertEqual(res["agents"], [])
+
+    def test_codex_cli_state_comes_from_rollout_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            day = root / ".codex" / "sessions" / "2026" / "12" / "08"
+            day.mkdir(parents=True)
+            roll = day / "rollout-a.jsonl"
+            meta = {"type": "session_meta", "payload": {"id": "abc", "cwd": "/home/u/api", "originator": "codex-tui", "timestamp": "2020-01-01T00:00:00Z"}}
+            started = {"type": "event_msg", "payload": {"type": "task_started"}}
+            call = {"type": "response_item", "payload": {"type": "function_call", "name": "apply_patch"}}
+            roll.write_text("\n".join(json.dumps(x) for x in (meta, started, call)) + "\n")
+            procs = [{"pid": 820, "ppid": 1, "comm": "codex", "argv": ["codex"], "cmdline": "codex", "cwd": "/home/u/api", "ticks": 1, "uptime_min": 5}]
+            res = self._collect(root, procs, now)
+            self.assertEqual(res["agents"][0]["id"], "codex")
+            self.assertEqual(res["agents"][0]["state"], "edit")
+
+            done = {"type": "event_msg", "payload": {"type": "task_complete"}}
+            roll.write_text("\n".join(json.dumps(x) for x in (meta, started, call, done)) + "\n")
+            # CPU alta do TUI não vira "trabalhando" quando o turno já terminou
+            (root / "cpu.json").write_text(json.dumps({"ts": now - 2.0, "ticks": {"820": 0}}))
+            procs[0]["ticks"] = 400
+            res2 = self._collect(root, procs, now)
+            self.assertEqual(res2["agents"][0]["state"], "idle")
+
 
 class TestFocoDbus(unittest.TestCase):
     def test_foco_enable_status_idempotent_and_disable(self):
