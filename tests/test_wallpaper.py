@@ -35,6 +35,7 @@ sistema = load_mod("sistema")
 agentes = load_mod("agentes")
 mpris = load_mod("mpris")
 foco = load_mod("foco")
+pomodoro = load_mod("pomodoro")
 
 
 class TestOrganizar(unittest.TestCase):
@@ -1337,6 +1338,97 @@ class TestFocoDbus(unittest.TestCase):
                 self.assertEqual(st2["dbus_inhibited"], before)
             finally:
                 foco.cmd_disable(state_file)
+
+
+class TestPomodoroDados(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    @staticmethod
+    def ms(y, m, d, hh=10, mm=0):
+        return int(__import__("datetime").datetime(y, m, d, hh, mm).timestamp() * 1000)
+
+    def rec(self, day, minutes=50, kind="completo", hh=10, rid=None):
+        start = self.ms(2026, 12, day, hh)
+        raw = {"start": start, "end": start + minutes * 60000, "minutes": minutes, "kind": kind}
+        if rid:
+            raw["id"] = rid
+        return raw
+
+    def test_estado_ida_e_volta_atomica_e_corrompido(self):
+        raw = {"phase": "focus", "running": True, "endTimeMs": 5000, "remainingMs": 4000, "totalSeconds": 3000,
+               "completedToday": 2, "cycleIndex": 1, "day": "2026-12-09", "focusMode": True}
+        saved = pomodoro.write_estado(raw, self.dir)
+        self.assertEqual(saved["phase"], "focus")
+        self.assertEqual(pomodoro.read_estado(self.dir), saved)
+        self.assertEqual((self.dir / "estado.json").stat().st_mode & 0o777, 0o600)
+        self.assertFalse((self.dir / "estado.json.tmp").exists())
+        (self.dir / "estado.json").write_text("{quebrado", encoding="utf-8")
+        self.assertIsNone(pomodoro.read_estado(self.dir))
+        self.assertIsNone(pomodoro.write_estado({"phase": "xx", "day": "2026-12-09"}, self.dir))
+        self.assertIsNone(pomodoro.write_estado({"phase": "focus", "day": "ontem"}, self.dir))
+
+    def test_registrar_valida_ignora_linhas_ruins_e_nao_duplica(self):
+        self.assertIsNotNone(pomodoro.append_record(self.rec(9, rid="a"), self.dir))
+        pomodoro.append_record(self.rec(9, rid="a"), self.dir)
+        self.assertIsNone(pomodoro.append_record({"start": 0, "end": 0, "minutes": 5}, self.dir))
+        self.assertIsNone(pomodoro.append_record({**self.rec(9), "minutes": 0}, self.dir))
+        self.assertIsNone(pomodoro.append_record({**self.rec(9), "kind": "outro"}, self.dir))
+        with open(self.dir / "historico.jsonl", "a", encoding="utf-8") as fh:
+            fh.write("lixo\n{\"id\": 1}\n")
+        hist = pomodoro.load_history(self.dir)
+        self.assertEqual([r["id"] for r in hist], ["a"])
+
+    def test_resumo_hoje_semana_mes_streak_e_media(self):
+        now = __import__("datetime").datetime(2026, 12, 9, 15, 0)  # quarta-feira
+        for day, minutes in ((9, 50), (9, 25), (8, 50), (7, 100), (1, 30)):
+            pomodoro.append_record(self.rec(day, minutes, hh=8 + day % 3), self.dir)
+        r = pomodoro.resumo(self.dir, now=now)
+        self.assertEqual(r["today"]["minutes"], 75)
+        self.assertEqual(r["week"]["start"], "2026-12-07")
+        self.assertEqual([d["minutes"] for d in r["week"]["days"]], [100, 50, 75, 0, 0, 0, 0])
+        self.assertEqual(r["week"]["minutes"], 225)
+        self.assertEqual(r["month"]["minutes"], 255)
+        self.assertEqual(r["streak"], 3)
+        self.assertEqual(r["days_used"], 4)
+        self.assertEqual(r["total_minutes"], 255)
+        self.assertEqual(r["avg_minutes_per_day"], 64)
+        dom = pomodoro.resumo(self.dir, week_start="dom", now=now)
+        self.assertEqual(dom["week"]["start"], "2026-12-06")
+
+    def test_streak_conta_ate_ontem_se_hoje_vazio_e_para_no_buraco(self):
+        now = __import__("datetime").datetime(2026, 12, 9, 9, 0)
+        for day in (8, 7, 5):
+            pomodoro.append_record(self.rec(day), self.dir)
+        self.assertEqual(pomodoro.resumo(self.dir, now=now)["streak"], 2)
+        self.assertEqual(pomodoro.resumo(self.dir / "vazio", now=now)["streak"], 0)
+
+    def test_parciais_podem_ser_excluidos(self):
+        now = __import__("datetime").datetime(2026, 12, 9, 9, 0)
+        pomodoro.append_record(self.rec(9, 50), self.dir)
+        pomodoro.append_record(self.rec(9, 10, kind="parcial", hh=14), self.dir)
+        self.assertEqual(pomodoro.resumo(self.dir, now=now)["today"]["minutes"], 60)
+        self.assertEqual(pomodoro.resumo(self.dir, include_partial=False, now=now)["today"]["minutes"], 50)
+
+    def test_cli_estado_registrar_resumo(self):
+        env = {**os.environ, "POMODORO_DIR": str(self.dir)}
+        script = str(CODE_DIR / "pomodoro.py")
+
+        def run(*args):
+            out = subprocess.run(["python3", "-I", script, *args], capture_output=True, text=True, env=env)
+            return json.loads(out.stdout.strip().splitlines()[-1])
+
+        self.assertIsNone(run("estado", "--ler")["estado"])
+        est = {"phase": "short", "day": "2026-12-09", "totalSeconds": 300, "remainingMs": 1000}
+        self.assertTrue(run("estado", "--gravar", json.dumps(est))["ok"])
+        self.assertEqual(run("estado", "--ler")["estado"]["phase"], "short")
+        self.assertTrue(run("registrar", json.dumps(self.rec(9)))["ok"])
+        self.assertFalse(run("registrar", "{}")["ok"])
+        self.assertEqual(run("resumo")["sessions"], 1)
 
 
 class TestAudioJs(unittest.TestCase):

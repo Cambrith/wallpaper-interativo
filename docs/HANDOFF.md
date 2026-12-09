@@ -72,6 +72,7 @@ wallpaper-interativo/
 │       │   ├── agentes.py               # Monitor de agentes ativos (/proc + logs + DB Antigravity)
 │       │   ├── sistema.py               # Hardware stats + clima Open-Meteo ECMWF (v4)
 │       │   ├── organizar.py             # Biblioteca, favoritos, offsets, LRCLIB word-sync, Opus, MusicBrainz
+│       │   ├── pomodoro.py              # Estado do timer, histórico de focos e resumo (JSON local)
 │       │   ├── foco.py                  # Controle D-Bus de Não Perturbe (Inhibit/UnInhibit + watchdog Plasma)
 │       │   ├── letra.py                 # Leitura rápida de .lrc local / tags embutidas
 │       │   ├── capa.sh / capa_ajusta.py # Extração/cache de capas e cor dominante
@@ -154,6 +155,9 @@ wallpaper-interativo/
 - **Contagem sem drift:** baseada em timestamp absoluto (`pomoEndTimeMs = Date.now() + pomoRemainingMs`), não em contagem de ticks de `Timer`.
 - **DND automático (`foco.py`):** ao iniciar foco com `PomodoroAutoFocusMode` e `FocusDoNotDisturb` ativos, executa `foco.py --enable --watch-plasma`, mantendo `org.freedesktop.Notifications.Inhibit` vivo e liberando automaticamente caso o foco pause, termine ou o Plasma feche.
 - **Ícones semânticos:** substituição completa do antigo `view-private-symbolic` por `pomodoro.svg`, `focus-target.svg` e `notifications-disabled-symbolic`.
+- **Persistência e histórico (Fase 1 do plano de evolução do Pomodoro):** `code/pomodoro.py` guarda dados em `~/.local/share/cambrith-wallpaper/pomodoro/` (não em `~/.cache`, que pode ser limpo): `estado.json` (timer em andamento, gravação atômica 0600) e `historico.jsonl` (um foco por linha: `id`, `start`, `end`, `minutes`, `kind` = completo/parcial/manual/importado). Comandos: `estado --ler|--gravar <json>`, `registrar <json>`, `resumo [--semana-inicia seg|dom] [--sem-parciais]` (hoje, semana, mês, total, dias de uso, streak, média). `POMODORO_DIR` troca a pasta (testes).
+  - **QML (`DesktopLayer.qml`):** `pomoPersist()` grava com debounce de 300 ms só em mudança de estado (nunca no tick de 250 ms) e só depois de `pomoLoaded`. No `Component.onCompleted`, `pomoRestore()` lê o estado: timer correndo e ainda no futuro continua sem som (e religa o Modo Foco se estava ativo há menos de 12 h); vencido enquanto o desktop estava fora conclui em silêncio, registra o foco e mostra aviso; parado volta parado. `pomoCompleted` agora é **focos concluídos hoje** (zera à meia-noite por `pomoRollDay()`); `pomoCycleIndex` é a posição no ciclo e decide a pausa longa com `pomoLongEvery` (chave `PomodoroLongEvery`, 2–8, padrão 4; os pontinhos do cartão seguem esse valor).
+  - **Histórico:** `pomoFinishPhase` grava foco `completo`; pular, zerar ou trocar o ritmo com 5 min ou mais de foco corrido grava `parcial` (`pomoRecordPartial`). O `id` é `"f"+início`, então o mesmo foco nunca duplica. Preview (`isPreview`) não grava nada. Preset novo **50/5** (pausa longa 10).
 
 ### 4.6. Ruído Branco Durante o Foco
 - **Interface minimalista (pedido do dono):** só um ícone (`white-noise.svg`) no cabeçalho do cartão Pomodoro, à esquerda de Ajustes. Clique liga/desliga. Com ele ligado, passar o mouse abre um mini-volume (96 px) que cresce **para a esquerda por cima do selo DND** (o slot no `RowLayout` é fixo em 28 px, então nada é empurrado para fora do cartão); roda do mouse e setas ←/→ ajustam de 5 em 5. O cartão **não** ganhou altura. Não volte a colocar uma faixa larga com botão + barra (foi rejeitada como poluída). Também em Ajustes → Pomodoro e Foco → grupo **"Som de fundo"**.

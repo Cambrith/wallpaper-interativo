@@ -492,17 +492,20 @@ Rectangle {
                                 label: "Ritmo pronto"
                                 desc: panel.host.pomoPresetKey === "25/5"
                                     ? "Clássico · 25m foco / 5m pausa (15m longa)"
-                                    : (panel.host.pomoPresetKey === "50/10"
+                                    : (panel.host.pomoPresetKey === "50/5"
+                                    ? "Seu ritmo · 50m foco / 5m pausa (10m longa)"
+                                    : panel.host.pomoPresetKey === "50/10"
                                         ? "Deep Work · 50m foco / 10m pausa (20m longa)"
                                         : (panel.host.pomoPresetKey === "52/17"
                                             ? "Ritmo 52/17 · 52m foco / 17m pausa (20m longa)"
                                             : "Personalizado · ajuste livre nos tempos abaixo"))
                                 enabledIf: !!panel.cfg.ShowPomodoro
                                 Segmented {
-                                    options: [{ v: "25/5", t: "25 / 5" }, { v: "50/10", t: "50 / 10" }, { v: "52/17", t: "52 / 17" }]
+                                    options: [{ v: "25/5", t: "25 / 5" }, { v: "50/5", t: "50 / 5" }, { v: "50/10", t: "50 / 10" }, { v: "52/17", t: "52 / 17" }]
                                     value: panel.host.pomoPresetKey
                                     onPicked: v => {
                                         if (v === "25/5") panel.host.pomoApplyPreset(25, 5, 15);
+                                        else if (v === "50/5") panel.host.pomoApplyPreset(50, 5, 10);
                                         else if (v === "50/10") panel.host.pomoApplyPreset(50, 10, 20);
                                         else if (v === "52/17") panel.host.pomoApplyPreset(52, 17, 20);
                                     }
@@ -528,12 +531,22 @@ Rectangle {
                             }
                             Row2 {
                                 label: "Pausa longa"
-                                desc: "Aplicada a cada 4 ciclos concluídos"
+                                desc: "Depois de vários focos seguidos"
                                 enabledIf: !!panel.cfg.ShowPomodoro
                                 Segmented {
-                                    options: [{ v: 15, t: "15 min" }, { v: 20, t: "20 min" }, { v: 30, t: "30 min" }]
+                                    options: [{ v: 10, t: "10 min" }, { v: 15, t: "15 min" }, { v: 20, t: "20 min" }, { v: 30, t: "30 min" }]
                                     value: panel.cfg.PomodoroLongMin
                                     onPicked: v => panel.set("PomodoroLongMin", v)
+                                }
+                            }
+                            Row2 {
+                                label: "Pausa longa a cada"
+                                desc: `Depois de ${panel.host.pomoLongEvery} focos concluídos`
+                                enabledIf: !!panel.cfg.ShowPomodoro
+                                Segmented {
+                                    options: [{ v: 2, t: "2" }, { v: 3, t: "3" }, { v: 4, t: "4" }, { v: 5, t: "5" }, { v: 6, t: "6" }, { v: 8, t: "8" }]
+                                    value: panel.host.pomoLongEvery
+                                    onPicked: v => panel.set("PomodoroLongEvery", v)
                                 }
                             }
                         }
@@ -582,7 +595,7 @@ Rectangle {
                             ToggleRow { label: "Iniciar próximo foco automaticamente"; desc: "Retoma o próximo ciclo ao fim da pausa"; key: "PomodoroAutoFocus" }
                             Row2 {
                                 label: "Progresso da sessão"
-                                desc: `${panel.host.pomoCompleted} ${panel.host.pomoCompleted === 1 ? "ciclo de foco concluído" : "ciclos de foco concluídos"}`
+                                desc: `${panel.host.pomoCompleted} ${panel.host.pomoCompleted === 1 ? "foco concluído" : "focos concluídos"} hoje`
                                 Pill {
                                     text: "Zerar ciclos"
                                     enabled: panel.host.pomoCompleted > 0

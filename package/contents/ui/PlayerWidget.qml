@@ -1834,10 +1834,10 @@ Movable {
                     spacing: 5
                     Layout.leftMargin: 2
                     Repeater {
-                        model: 4
+                        model: pw.host.pomoLongEvery
                         Rectangle {
                             required property int index
-                            readonly property bool done: index < (pw.host.pomoCompleted % 4 === 0 && pw.host.pomoCompleted > 0 && pw.host.pomoPhase === "long" ? 4 : pw.host.pomoCompleted % 4)
+                            readonly property bool done: index < (pw.host.pomoPhase === "long" ? pw.host.pomoLongEvery : pw.host.pomoCycleIndex % pw.host.pomoLongEvery)
                             width: 6; height: 6; radius: 3
                             color: done ? "#FFFFFF" : Qt.rgba(1, 0.88, 0.88, 0.28)
                             Behavior on color { ColorAnimation { duration: 180 } }

@@ -109,7 +109,12 @@ Item {
     // ---------- Pomodoro (contagem precisa por timestamp, sem drift) ----------
     property string pomoPhase: "focus"   // "focus", "short", "long"
     property bool pomoRunning: false
-    property int pomoCompleted: 0
+    property int pomoCompleted: 0        // focos concluídos hoje
+    property int pomoCycleIndex: 0       // posição no ciclo: decide quando vem a pausa longa
+    property string pomoDay: ""          // dia (AAAA-MM-DD) a que os contadores acima se referem
+    property double pomoFocusStartMs: 0  // início do foco em andamento (0 = ainda não começou)
+    property bool pomoLoaded: false      // estado salvo já lido: antes disso nada é gravado
+    readonly property int pomoLongEvery: Math.max(2, Math.min(8, Number(cfg.PomodoroLongEvery) || 4))
     property string pomoNotice: ""
     property int pomoTotalSeconds: 1500
     property int pomoSecondsLeft: 1500
@@ -121,6 +126,7 @@ Item {
         const f = Number(cfg.PomodoroFocusMin) || 25;
         const s = Number(cfg.PomodoroShortMin) || 5;
         if (f === 25 && s === 5) return "25/5";
+        if (f === 50 && s === 5) return "50/5";
         if (f === 50 && s === 10) return "50/10";
         if (f === 52 && s === 17) return "52/17";
         return "custom";
@@ -149,14 +155,18 @@ Item {
     }
     function pomoApplyConfig() {
         if (!pomoRunning) {
+            pomoRecordPartial();
+            pomoFocusStartMs = 0;
             pomoTotalSeconds = pomoPhaseDuration(pomoPhase);
             pomoRemainingMs = pomoTotalSeconds * 1000;
             pomoSecondsLeft = pomoTotalSeconds;
             pomoEndTimeMs = 0;
+            pomoPersist();
         }
     }
     function pomoSetPhase(phase, notice) {
         pomoPhase = phase;
+        pomoFocusStartMs = 0;
         pomoTotalSeconds = pomoPhaseDuration(phase);
         pomoRemainingMs = pomoTotalSeconds * 1000;
         pomoSecondsLeft = pomoTotalSeconds;
@@ -166,6 +176,8 @@ Item {
     function pomoApplyPreset(focusMin, shortMin, longMin) {
         if (pomoRunning)
             pomoPause();
+        pomoRecordPartial();
+        pomoFocusStartMs = 0;
         wallpaper.setConfig("PomodoroFocusMin", focusMin);
         wallpaper.setConfig("PomodoroShortMin", shortMin);
         wallpaper.setConfig("PomodoroLongMin", longMin);
@@ -175,6 +187,7 @@ Item {
         pomoSecondsLeft = pomoTotalSeconds;
         pomoEndTimeMs = 0;
         pomoNotice = "";
+        pomoPersist();
     }
     function playPomoSound(kind) {
         const style = cfg.PomodoroSoundStyle || "sino";
@@ -184,16 +197,121 @@ Item {
     function testPomoSound(kind) {
         playPomoSound(kind);
     }
+    function pomoTodayStr() {
+        return Qt.formatDate(new Date(), "yyyy-MM-dd");
+    }
+    // vira o dia: o contador de hoje e a posição no ciclo recomeçam
+    function pomoRollDay() {
+        const today = pomoTodayStr();
+        if (pomoDay === today)
+            return false;
+        pomoDay = today;
+        pomoCompleted = 0;
+        pomoCycleIndex = 0;
+        return true;
+    }
     function pomoResetCycles() {
         pomoCompleted = 0;
+        pomoCycleIndex = 0;
+        pomoPersist();
     }
+
+    // ---------- persistência: estado do timer e histórico em ~/.local/share/cambrith-wallpaper/pomodoro/ ----------
+    function pomoSnapshot() {
+        const remaining = pomoRunning && pomoEndTimeMs > 0 ? Math.max(0, pomoEndTimeMs - Date.now()) : pomoRemainingMs;
+        return {
+            phase: pomoPhase, running: pomoRunning, endTimeMs: Math.round(pomoEndTimeMs), remainingMs: Math.round(remaining),
+            totalSeconds: pomoTotalSeconds, completedToday: pomoCompleted, cycleIndex: pomoCycleIndex,
+            day: pomoDay || pomoTodayStr(), focusMode: focusMode, focusStartMs: Math.round(pomoFocusStartMs), updatedAt: Date.now()
+        };
+    }
+    // grava só em mudança de estado (nunca no tick), agrupando chamadas seguidas
+    function pomoPersist() {
+        if (wallpaper.isPreview || !pomoLoaded)
+            return;
+        pomoPersistTimer.restart();
+    }
+    Timer {
+        id: pomoPersistTimer
+        interval: 300
+        onTriggered: layer.runScript(layer.pomodoroScript, ["estado", "--gravar", JSON.stringify(layer.pomoSnapshot())], null)
+    }
+    // vira o dia com o desktop aberto, mesmo sem mexer no timer
+    Timer {
+        interval: 60000
+        repeat: true
+        running: layer.pomoLoaded && !layer.wallpaper.isPreview
+        onTriggered: if (layer.pomoRollDay()) layer.pomoPersist()
+    }
+    // registra um foco no histórico (id fixo pelo início: o mesmo foco nunca duplica)
+    function pomoRecordFocus(kind, startMs, endMs, minutes) {
+        if (wallpaper.isPreview || minutes < 1)
+            return;
+        runScript(pomodoroScript, ["registrar", JSON.stringify({
+            id: "f" + Math.round(startMs), start: Math.round(startMs), end: Math.round(endMs),
+            minutes: Math.round(minutes), kind: kind, planned: Math.round(pomoTotalSeconds / 60), preset: pomoPresetKey
+        })], null);
+    }
+    // foco interrompido (pular, zerar, trocar ritmo): com 5 min ou mais de foco corrido vira registro parcial
+    function pomoRecordPartial() {
+        if (pomoPhase !== "focus")
+            return;
+        const remaining = pomoRunning && pomoEndTimeMs > 0 ? Math.max(0, pomoEndTimeMs - Date.now()) : pomoRemainingMs;
+        const elapsedMs = pomoTotalSeconds * 1000 - remaining;
+        if (elapsedMs < 300000)
+            return;
+        const now = Date.now();
+        pomoRecordFocus("parcial", pomoFocusStartMs > 0 ? pomoFocusStartMs : now - elapsedMs, now, elapsedMs / 60000);
+    }
+    // retoma o que estava salvo: timer correndo continua, vencido conclui em silêncio, parado volta parado
+    function pomoRestore(est) {
+        pomoLoaded = true;
+        if (!est) {
+            pomoRollDay();
+            return;
+        }
+        const today = pomoTodayStr();
+        const sameDay = est.day === today;
+        pomoDay = today;
+        pomoCompleted = sameDay ? est.completedToday : 0;
+        pomoCycleIndex = sameDay ? est.cycleIndex : 0;
+        pomoPhase = est.phase;
+        pomoTotalSeconds = est.totalSeconds;
+        pomoFocusStartMs = est.focusStartMs || 0;
+        const now = Date.now();
+        if (est.running && est.endTimeMs > now + 500) {
+            pomoRemainingMs = est.endTimeMs - now;
+            pomoSecondsLeft = Math.ceil(pomoRemainingMs / 1000);
+            pomoEndTimeMs = est.endTimeMs;
+            pomoRunning = true;
+            if (est.phase === "focus" && est.focusMode && cfg.PomodoroAutoFocusMode !== false && now - est.updatedAt < 12 * 3600 * 1000)
+                setFocusMode(true, true);
+            sendSettings();
+        } else if (est.running) {
+            pomoFinishPhase({
+                restored: true, endMs: est.endTimeMs,
+                notice: est.phase === "focus" ? "Foco concluído enquanto o desktop reiniciava" : "Pausa concluída enquanto o desktop reiniciava"
+            });
+        } else {
+            pomoRemainingMs = est.remainingMs > 0 ? est.remainingMs : est.totalSeconds * 1000;
+            pomoSecondsLeft = Math.ceil(pomoRemainingMs / 1000);
+            pomoEndTimeMs = 0;
+            if (pomoRemainingMs >= est.totalSeconds * 1000)
+                pomoApplyConfig();   // timer inteiro: o ritmo pode ter mudado nos ajustes
+            sendSettings();
+        }
+    }
+
     function pomoStart(opts) {
         pomoNotice = "";
+        pomoRollDay();
         haltMusicForPomodoro();
         if (pomoRemainingMs <= 0) {
             pomoTotalSeconds = pomoPhaseDuration(pomoPhase);
             pomoRemainingMs = pomoTotalSeconds * 1000;
         }
+        if (pomoPhase === "focus" && pomoFocusStartMs <= 0)
+            pomoFocusStartMs = Date.now() - Math.max(0, pomoTotalSeconds * 1000 - pomoRemainingMs);
         pomoEndTimeMs = Date.now() + pomoRemainingMs;
         pomoRunning = true;
         if (!(opts && opts.silent) && cfg.PomodoroSoundStart !== false)
@@ -205,6 +323,7 @@ Item {
             setFocusMode(false, false);
         }
         sendSettings();
+        pomoPersist();
     }
     function pomoPause() {
         if (pomoRunning && pomoEndTimeMs > 0) {
@@ -216,54 +335,66 @@ Item {
         if (focusMode)
             setFocusMode(false, false);
         sendSettings();
+        pomoPersist();
     }
     function pomoToggle() {
         if (pomoRunning) pomoPause();
         else pomoStart();
     }
     function pomoReset() {
+        pomoRecordPartial();
         pomoRunning = false;
         pomoEndTimeMs = 0;
         if (focusMode)
             setFocusMode(false, false);
         pomoSetPhase(pomoPhase, "");
         sendSettings();
+        pomoPersist();
     }
     function pomoSkip() {
+        pomoRecordPartial();
         pomoRunning = false;
         pomoEndTimeMs = 0;
         if (focusMode)
             setFocusMode(false, false);
         if (pomoPhase === "focus") {
-            const nextP = ((pomoCompleted % 4) === 3) ? "long" : "short";
+            const nextP = ((pomoCycleIndex % pomoLongEvery) === pomoLongEvery - 1) ? "long" : "short";
             pomoSetPhase(nextP, "");
         } else {
             pomoSetPhase("focus", "");
         }
         sendSettings();
+        pomoPersist();
     }
-    function pomoFinishPhase() {
+    // opts: { restored, endMs, notice } vêm da retomada após reinício (sem som nem início automático)
+    function pomoFinishPhase(opts) {
+        const o = opts || {};
         const wasFocus = (pomoPhase === "focus");
+        const endMs = o.endMs || Date.now();
+        pomoRollDay();
         pomoRunning = false;
         pomoEndTimeMs = 0;
         pomoRemainingMs = 0;
         pomoSecondsLeft = 0;
         if (focusMode)
             setFocusMode(false, false);
-        if (cfg.PomodoroSoundEnd !== false)
+        if (!o.restored && cfg.PomodoroSoundEnd !== false)
             playPomoSound(wasFocus ? "end_focus" : "end_break");
         if (wasFocus) {
+            pomoRecordFocus("completo", pomoFocusStartMs > 0 ? pomoFocusStartMs : endMs - pomoTotalSeconds * 1000, endMs, pomoTotalSeconds / 60);
             pomoCompleted = pomoCompleted + 1;
-            const nextP = (pomoCompleted % 4 === 0) ? "long" : "short";
-            pomoSetPhase(nextP, nextP === "long" ? "Foco concluído · pausa longa pronta" : "Foco concluído · pausa curta pronta");
-            if (!!cfg.PomodoroAutoBreak)
+            pomoCycleIndex = pomoCycleIndex + 1;
+            const nextP = (pomoCycleIndex % pomoLongEvery === 0) ? "long" : "short";
+            pomoSetPhase(nextP, o.notice || (nextP === "long" ? "Foco concluído · pausa longa pronta" : "Foco concluído · pausa curta pronta"));
+            if (!!cfg.PomodoroAutoBreak && !o.restored)
                 pomoStart({ silent: true });
         } else {
-            pomoSetPhase("focus", "Pausa concluída · pronto para focar");
-            if (!!cfg.PomodoroAutoFocus)
+            pomoSetPhase("focus", o.notice || "Pausa concluída · pronto para focar");
+            if (!!cfg.PomodoroAutoFocus && !o.restored)
                 pomoStart({ silent: true });
         }
         sendSettings();
+        pomoPersist();
     }
     function pomoFmt(secs) {
         const s = Math.max(0, Math.floor(secs));
@@ -381,6 +512,7 @@ Item {
     readonly property string toolScript: decodeURIComponent(Qt.resolvedUrl("../code/organizar.py").toString().replace("file://", ""))
     readonly property string sistemaScript: decodeURIComponent(Qt.resolvedUrl("../code/sistema.py").toString().replace("file://", ""))
     readonly property string agentesScript: decodeURIComponent(Qt.resolvedUrl("../code/agentes.py").toString().replace("file://", ""))
+    readonly property string pomodoroScript: decodeURIComponent(Qt.resolvedUrl("../code/pomodoro.py").toString().replace("file://", ""))
     readonly property string mprisScript: decodeURIComponent(Qt.resolvedUrl("../code/mpris.py").toString().replace("file://", ""))
 
     function runScript(scriptPath, args, callback) {
@@ -1507,6 +1639,11 @@ Item {
 
     Component.onCompleted: {
         pomoApplyConfig();
+        pomoRollDay();
+        if (wallpaper.isPreview)
+            pomoLoaded = true;
+        else
+            runScript(pomodoroScript, ["estado", "--ler"], r => pomoRestore(r && r.ok ? r.estado : null));
         if (!wallpaper.isPreview) {
             if (cfg.MprisEnabled) ensureMpris();
             if (cfg.ClockShowWeather && String(cfg.WeatherCity || "").trim() !== "") refreshWeather(false);
