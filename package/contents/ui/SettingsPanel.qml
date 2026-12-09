@@ -809,6 +809,11 @@ Rectangle {
                                 Pill { text: "Exportar CSV"; accent: true; onClicked: panel.host.pomoHistoryExport() }
                             }
                             Row2 {
+                                label: "Importar do Pomofocus"
+                                desc: panel.host.pomoImportMsg !== "" ? panel.host.pomoImportMsg : "CSV ou JSON; rodar de novo não duplica"
+                                Pill { text: "Escolher arquivo"; onClicked: pomoImportDialog.open() }
+                            }
+                            Row2 {
                                 label: "Pasta dos dados"
                                 desc: "Estado, histórico e tarefas ficam só neste computador"
                                 Pill { text: "Abrir pasta"; onClicked: Qt.openUrlExternally(StandardPaths.writableLocation(StandardPaths.GenericDataLocation) + "/cambrith-wallpaper/pomodoro") }
@@ -2275,6 +2280,12 @@ Rectangle {
         title: "Escolha a pasta de músicas"
         currentFolder: panel.cfg.MusicFolder
         onAccepted: panel.set("MusicFolder", selectedFolder.toString())
+    }
+    FileDialog {
+        id: pomoImportDialog
+        title: "Escolha o arquivo do Pomofocus (CSV ou JSON)"
+        nameFilters: ["Histórico (*.csv *.json)", "Todos os arquivos (*)"]
+        onAccepted: panel.host.pomoImportFile(decodeURIComponent(selectedFile.toString().replace("file://", "")))
     }
     FileDialog {
         id: videoDialog

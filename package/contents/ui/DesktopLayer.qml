@@ -359,6 +359,13 @@ Item {
             pomoExportMsgTimer.restart();
         });
     }
+    property string pomoImportMsg: ""
+    function pomoImportFile(path) {
+        runScript(pomodoroScript, ["importar-pomofocus", path], r => {
+            pomoImportMsg = r && r.ok ? `${r.adicionados} importados, ${r.ignorados} já existiam, ${r.invalidos} inválidos` : "Não foi possível ler o arquivo";
+            pomoStatsRefresh();
+        });
+    }
     Timer { id: pomoExportMsgTimer; interval: 6000; onTriggered: layer.pomoExportMsg = "" }
     function pomoFmtHours(min) {
         const m = Math.round(min);

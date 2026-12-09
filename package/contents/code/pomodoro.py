@@ -478,10 +478,37 @@ def exportar(saida=None, directory=None):
     return {"arquivo": str(path), "registros": len(recs)}
 
 
+def _read_import_items(arquivo):
+    """JSON ({items:[...]} ou lista) ou CSV com cabeçalhos tolerantes (date/data, start/inicio, minutes/minutos/duration, task/tarefa, project/projeto)."""
+    path = Path(arquivo)
+    text = path.read_text(encoding="utf-8-sig")
+    if path.suffix.lower() != ".csv":
+        data = json.loads(text)
+        return data.get("items", data) if isinstance(data, dict) else data
+    aliases = {"date": ("date", "data", "day", "dia"), "start": ("start", "inicio", "início", "start time", "time", "hora"),
+               "minutes": ("minutes", "minutos", "duration", "duracao", "duração", "min"), "task": ("task", "tarefa", "title", "titulo", "título"),
+               "project": ("project", "projeto")}
+    rows = list(csv.DictReader(text.splitlines()))
+    items = []
+    for row in rows:
+        low = {str(k).strip().lower(): v for k, v in row.items() if k}
+        item = {}
+        for key, names in aliases.items():
+            for n in names:
+                if n in low and str(low[n]).strip() != "":
+                    item[key] = str(low[n]).strip()
+                    break
+        if "date" in item:
+            item["date"] = item["date"][:10]
+            if "T" in row.get("date", "") and "start" not in item:
+                item["start"] = row["date"][11:16]
+        items.append(item)
+    return items
+
+
 def importar_pomofocus(arquivo, directory=None):
     """Importa itens {date: 'AAAA-MM-DD', start: 'HH:MM', minutes, task?, project?}; reexecutar não duplica."""
-    data = json.loads(Path(arquivo).read_text(encoding="utf-8"))
-    items = data.get("items", data) if isinstance(data, dict) else data
+    items = _read_import_items(arquivo)
     existing = {r["id"] for r in load_history(directory)}
     added = skipped = invalid = 0
     fresh = []

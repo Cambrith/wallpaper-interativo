@@ -1566,6 +1566,13 @@ class TestPomodoroTarefasEHistorico(unittest.TestCase):
         hist = pomodoro.load_history(self.dir)
         self.assertEqual((len(hist), {r["kind"] for r in hist}, hist[0].get("projeto")), (2, {"importado"}, "P"))
 
+    def test_importar_csv_com_cabecalhos_tolerantes(self):
+        f = self.dir / "pf.csv"
+        f.write_text("Date,Start,Minutes,Task,Project\n2025-10-03,08:30,25,Ler,Faculdade\n2025-10-03,09:00,50,,\n", encoding="utf-8")
+        self.assertEqual(pomodoro.importar_pomofocus(str(f), self.dir)["adicionados"], 2)
+        self.assertEqual(pomodoro.importar_pomofocus(str(f), self.dir)["adicionados"], 0)
+        self.assertEqual(sum(r["minutes"] for r in pomodoro.load_history(self.dir)), 75)
+
     def test_cli_tarefas_listar_exportar(self):
         env = {**os.environ, "POMODORO_DIR": str(self.dir)}
         run = lambda *a: json.loads(subprocess.run(["python3", "-I", str(CODE_DIR / "pomodoro.py"), *a], capture_output=True, text=True, env=env).stdout)  # noqa: E731
