@@ -679,7 +679,7 @@ class TestAgentes(unittest.TestCase):
                 now=now,
             )
             self.assertTrue(res["ok"])
-            self.assertEqual([a["id"] for a in res["agents"]], ["claude", "antigravity", "nod", "minerva_dev"])
+            self.assertEqual([a["id"] for a in res["agents"]], ["claude", "antigravity", "nod", "minerva"])
             self.assertEqual(res["agents"][0]["state"], "edit")
             self.assertEqual(res["agents"][0]["subagents"], 1)
             self.assertEqual(res["agents"][1]["state"], "wait")
@@ -1290,7 +1290,7 @@ class TestMinervaVsClaude(unittest.TestCase):
             json.dumps({"pid": pid, "sessionId": sid, "cwd": cwd, "status": status, "name": f"Sessão {pid}", "procStart": str(pid)})
         )
 
-    def test_claude_launched_by_minerva_is_minerva_dev_not_claude(self):
+    def test_claude_launched_by_minerva_is_minerva_not_claude(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             now = time.time()
@@ -1308,10 +1308,11 @@ class TestMinervaVsClaude(unittest.TestCase):
             ]
             res = self._collect(root, procs, now)
             by_id = {a["id"]: a for a in res["agents"]}
-            self.assertEqual(set(by_id), {"claude", "minerva_dev"})
+            self.assertEqual(set(by_id), {"claude", "minerva"})
             self.assertEqual(by_id["claude"]["count"], 1)
             self.assertEqual(by_id["claude"]["sessions"][0]["project"], "eu")
-            mdev = by_id["minerva_dev"]
+            mdev = by_id["minerva"]
+            self.assertEqual((mdev["name"], mdev["mascot"]), ("Minerva", "minerva"))
             # 3 sessões precisas (app, terminal e proxy), sem a entrada duplicada por CPU do "python -m minerva_dev"
             self.assertEqual(mdev["count"], 3)
             self.assertEqual(mdev["active_count"], 2)
@@ -1342,6 +1343,7 @@ class TestMinervaVsClaude(unittest.TestCase):
             try:
                 res = self._collect(root, procs, now, voice_socket=sock_path)
                 self.assertEqual([a["id"] for a in res["agents"]], ["minerva"])
+                self.assertEqual(res["agents"][0]["count"], 1)
                 self.assertEqual((res["agents"][0]["state"], res["agents"][0]["task"], res["agents"][0]["project"]), ("run", "Falando", "Voz"))
                 res2 = self._collect(root, procs, now, voice_socket=sock_path)
                 self.assertEqual(res2["agents"][0]["state"], "idle")
@@ -1349,6 +1351,26 @@ class TestMinervaVsClaude(unittest.TestCase):
             finally:
                 th.join(timeout=2)
                 srv.close()
+
+
+class TestMinervaUnificada(unittest.TestCase):
+    def test_dev_chat_and_voice_are_one_minerva_with_three_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            procs = [
+                {"pid": 860, "ppid": 1, "comm": "python", "argv": ["python", "auren_app.py"], "cmdline": "python auren_app.py", "cwd": "/", "ticks": 0, "uptime_min": 9},
+                {"pid": 861, "ppid": 1, "comm": "python", "argv": ["python", "-m", "minerva_voice"], "cmdline": "python -m minerva_voice", "cwd": "/", "ticks": 0, "uptime_min": 3},
+                {"pid": 862, "ppid": 1, "comm": "fcc-claude", "argv": ["fcc-claude"], "cmdline": "fcc-claude", "cwd": "/home/u/proj", "ticks": 0, "uptime_min": 2},
+            ]
+            res = agentes.collect_agents(
+                procs=procs, clk_tck=100, claude_dir=root / ".claude", agy_dir=root / ".agy", codex_dir=root / ".codex",
+                nod_dir=root / ".nod", copilot_dir=root / ".copilot", dsh_dir=root / ".dsh", cpu_cache_path=root / "cpu.json",
+                now=time.time(), voice_socket=root / "sem-socket.sock",
+            )
+            self.assertEqual([a["id"] for a in res["agents"]], ["minerva"])
+            minerva = res["agents"][0]
+            self.assertEqual((minerva["name"], minerva["mascot"], minerva["count"]), ("Minerva", "minerva", 3))
+            self.assertEqual({s["project"] for s in minerva["sessions"]}, {"proj", "Chat", "Voz"})
 
 
 class TestSpritesheets(unittest.TestCase):

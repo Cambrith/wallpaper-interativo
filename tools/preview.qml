@@ -101,10 +101,10 @@ Window {
                     subagents: 0, uptime_min: 9, steps_done: 0, steps_total: 0, steps: [], can_focus: true
                 },
                 {
-                    id: "minerva_dev", key: "minerva_dev:auren", name: "Minerva Dev", mascot: "minerva_dev",
+                    id: "minerva", key: "minerva:dev:auren", name: "Minerva", mascot: "minerva",
                     state: "idle", state_label: "Ocioso", project: "Auren IA",
                     task: "Pronto (fcc-claude)", focus: "Pronto (fcc-claude)", title: "", meta: "",
-                    subagents: 0, uptime_min: 5, steps_done: 0, steps_total: 0, steps: [], can_focus: false
+                    subagents: 0, uptime_min: 5, steps_done: 0, steps_total: 0, steps: [], can_focus: true
                 }
             ];
             agentsRecent = [

@@ -92,7 +92,7 @@ AGY_TOOL_MAP = {
     "notify_user": ("wait", "Aguardando você"),
 }
 
-FOCUSABLE_AGENTS = {"antigravity", "claude", "nod", "minerva", "minerva_dev", "codex", "copilot", "deepseek", "cursor"}
+FOCUSABLE_AGENTS = {"antigravity", "claude", "nod", "minerva", "codex", "copilot", "deepseek", "cursor"}
 # proxy local do free-claude-code (fcc-server), por onde a Minerva roda o Claude Code
 MINERVA_PROXY_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):8082/?$")
 FCC_CLIS = ("fcc-claude", "fcc-codex", "fcc-dsh", "fcc-opencode", "fcc-aider", "fcc-cline", "fcc-grok", "fcc-hermes", "fcc-muse", "fcc-pi", "fcc-agy")
@@ -1857,12 +1857,13 @@ def collect_agents(
                 proj_name = "Desktop"
                 cwd_full = ""
             is_mdev = owner == "dev"
-            k = f"{'minerva_dev' if is_mdev else 'claude'}:{sid or p['pid']}"
+            # a Minerva é um agente só: as sessões do modo Dev entram no mesmo mascote do chat e da voz
+            k = f"{'minerva:dev' if is_mdev else 'claude'}:{sid or p['pid']}"
             entry = _build_entry(
-                agent_id="minerva_dev" if is_mdev else "claude",
+                agent_id="minerva" if is_mdev else "claude",
                 key=k,
-                name="Minerva Dev" if is_mdev else "Claude",
-                mascot="minerva_dev" if is_mdev else "claude",
+                name="Minerva" if is_mdev else "Claude",
+                mascot="minerva" if is_mdev else "claude",
                 state=state,
                 project=proj_name,
                 task=task,
@@ -2018,17 +2019,17 @@ def collect_agents(
     for p in mdev_procs:
         cpu_on = is_cpu_active(p, 2.0)
         cwd_p = "" if _is_scratch_workspace(p.get("cwd")) else (p.get("cwd") or "")
-        proj = _short_path_name(cwd_p) or "Minerva Dev"
+        proj = _short_path_name(cwd_p) or "Dev"
         tool = Path(p["argv"][0]).name if p.get("argv") else "minerva_dev"
         st = "run" if cpu_on else "idle"
         task = f"Rodando via {tool}" if cpu_on else f"Pronto ({tool})"
         put_agent(
-            f"minerva_dev:{proj.lower()}",
+            f"minerva:dev:{proj.lower()}",
             _build_entry(
-                agent_id="minerva_dev",
-                key=f"minerva_dev:{proj.lower()}",
-                name="Minerva Dev",
-                mascot="minerva_dev",
+                agent_id="minerva",
+                key=f"minerva:dev:{proj.lower()}",
+                name="Minerva",
+                mascot="minerva",
                 state=st,
                 project=proj,
                 task=task,
@@ -2049,7 +2050,7 @@ def collect_agents(
             return False
         return any(a == "auren_app.py" or a.endswith("/auren_app.py") for a in argv[1:])
 
-    mdev_busy = any(e["id"] == "minerva_dev" and e["state"] not in ("idle", "wait") for e in entries.values())
+    mdev_busy = any(str(e.get("key", "")).startswith("minerva:dev:") and e["state"] not in ("idle", "wait") for e in entries.values())
     minerva_ui = next((p for p in clean if _is_auren_ui_proc(p)), None)
     webui = next((p for p in clean if "open_webui.main:app" in p["cmdline"]), None)
     # o servidor (auren-backend) sobe com o sistema: sozinho, só aparece respondendo com CPU alta e sustentada

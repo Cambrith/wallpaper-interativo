@@ -35,7 +35,7 @@ Plugin de papel de parede vivo para **KDE Plasma 6** que combina um vídeo em lo
 - Clicar no cabeçalho/ícone do cartão abre diretamente o **Monitor do Sistema** do KDE (`plasma-systemmonitor`).
 
 ### 5. Estúdio Pixel-Art dos Agentes de IA (`AgentsWidget.qml`)
-- **Cenário retrô 16-bit:** sprites em pixel-art desenhados sob medida para **Claude (Clawd)**, **Antigravity**, **Nod**, **Minerva Dev**, **Minerva**, **Codex**, **Gemini CLI** e outros CLIs ativos.
+- **Cenário retrô 16-bit:** sprites em pixel-art desenhados sob medida para **Claude (Clawd)**, **Antigravity**, **Nod**, **Minerva** (uma só: Dev, chat e voz), **Codex**, **Gemini CLI** e outros CLIs ativos.
 - **Somente agentes em uso agora:** monitora processos ativos e logs locais, ignorando daemons parados em segundo plano.
 - **Animações por estado:** mascote digitando na mesa com brilho colorido no monitor conforme a ferramenta ativa (+ mini-ajudante quando há subagentes), balãozinho `!` pulsando quando aguarda resposta sua e caminhada pelo estúdio até o cantinho do café quando ocioso.
 
