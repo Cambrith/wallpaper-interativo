@@ -63,12 +63,18 @@ Movable {
         return idle[idx % idle.length];
     }
     function setCardMode(nextMode) {
-        if (nextMode !== "music" && nextMode !== "browse" && nextMode !== "pomodoro" && nextMode !== "queue" && nextMode !== "lyrics")
+        if (nextMode !== "music" && nextMode !== "browse" && nextMode !== "pomodoro" && nextMode !== "queue" && nextMode !== "lyrics" && nextMode !== "tasks" && nextMode !== "stats")
             return;
         volumeOsd = false;
         scrub.dragging = false;
         clearTip();
-        if (nextMode === "pomodoro" && cardMode !== "pomodoro") {
+        if (nextMode === "tasks")
+            pw.host.pomoTasksLoad();
+        if (nextMode === "stats") {
+            pw.host.pomoStatsRefresh();
+            pw.host.pomoHistoryRefresh(1);
+        }
+        if (nextMode === "pomodoro" && !isPomodoro) {
             pomoPhraseSeed += 1;
             pw.host.haltMusicForPomodoro();
         }
@@ -114,7 +120,7 @@ Movable {
     property color musicAccent: host.playerAccent
     Behavior on musicAccent { ColorAnimation { duration: 600; easing.type: Easing.InOutQuad } }
 
-    readonly property bool isPomodoro: cardMode === "pomodoro"
+    readonly property bool isPomodoro: cardMode === "pomodoro" || cardMode === "tasks" || cardMode === "stats"
     readonly property color pomoPrimary: host.pomoColor
     readonly property color pomoDeep: host.pomoColorDeep
     readonly property color pomoHover: host.pomoColorLight
@@ -325,7 +331,7 @@ Movable {
     }
     readonly property bool empty: count === 0 && music.queue.length === 0 && !hasTrack
 
-    readonly property bool hiddenByFocus: host.focusMode && !!cfg.FocusHidePlayer && cardMode !== "pomodoro" && !host.editMode
+    readonly property bool hiddenByFocus: host.focusMode && !!cfg.FocusHidePlayer && !isPomodoro && !host.editMode
     opacity: hiddenByFocus ? 0 : 1
     Behavior on opacity { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
     visible: cfg.ShowPlayer && !(cfg.PlayerHideWhenIdle && !music.playing && !host.editMode && cardMode === "music") && opacity > 0.005
@@ -352,10 +358,12 @@ Movable {
         id: card
         width: parent.width
         height: (pw.cardMode === "pomodoro" ? pomoCol.implicitHeight
+               : (pw.cardMode === "tasks" ? tasksPanel.implicitHeight
+               : (pw.cardMode === "stats" ? statsPanel.implicitHeight
                : (pw.cardMode === "lyrics" ? lyricsCol.implicitHeight
                : (pw.cardMode === "queue" ? queueCol.implicitHeight
                : (pw.cardMode === "browse" ? browseCol.implicitHeight
-               : content.implicitHeight)))) + (pw.compact ? 24 : 36)
+               : content.implicitHeight)))))) + (pw.compact ? 24 : 36)
         Behavior on height { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
         radius: pw.t.radius
         color: pw.isPomodoro ? pw.host.pomoCardColor
@@ -2175,6 +2183,100 @@ Movable {
                     onClicked: pw.host.toggleFocus()
                 }
             }
+
+            // rodapé: tarefa atual (abre a lista) e tempo de foco de hoje (abre as estatísticas)
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 26
+                spacing: 8
+                Rectangle {
+                    id: taskChip
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 26
+                    radius: 13
+                    color: taskChipArea.containsMouse ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(0, 0, 0, 0.20)
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        spacing: 6
+                        Kirigami.Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 13; height: 13
+                            source: "view-task-symbolic"
+                            color: pw.host.pomoSoft
+                            isMask: true
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 19
+                            text: pw.host.pomoCurrentTask
+                                ? `${pw.host.pomoCurrentTask.name}  ${pw.host.pomoCurrentTask.done_count}/${pw.host.pomoCurrentTask.est}`
+                                : (pw.host.pomoTasks.length > 0 ? "Tarefas concluídas" : "Adicionar tarefas")
+                            color: pw.host.pomoCurrentTask ? "#FFFFFF" : pw.host.pomoSoft
+                            font.family: pw.t.font
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                        }
+                    }
+                    MouseArea {
+                        id: taskChipArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !pw.host.editMode
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pw.setCardMode("tasks")
+                    }
+                }
+                Rectangle {
+                    Layout.preferredWidth: todayRow.implicitWidth + 20
+                    Layout.preferredHeight: 26
+                    radius: 13
+                    color: statChipArea.containsMouse ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(0, 0, 0, 0.20)
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                    Row {
+                        id: todayRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Kirigami.Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 13; height: 13
+                            source: "office-chart-bar-symbolic"
+                            color: pw.host.pomoSoft
+                            isMask: true
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Hoje " + pw.host.pomoFmtHours(pw.host.pomoStats ? pw.host.pomoStats.today.minutes : 0)
+                            color: "#FFFFFF"
+                            font.family: pw.t.font
+                            font.pixelSize: 12
+                            font.features: { "tnum": 1 }
+                        }
+                    }
+                    MouseArea {
+                        id: statChipArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !pw.host.editMode
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pw.setCardMode("stats")
+                    }
+                }
+            }
+        }
+
+        PomoTasksPanel {
+            id: tasksPanel
+            pw: pw
+        }
+
+        PomoStatsPanel {
+            id: statsPanel
+            pw: pw
         }
 
         // ================= MODO FILA ("A seguir") =================

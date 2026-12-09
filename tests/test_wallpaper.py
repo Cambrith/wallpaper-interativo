@@ -1431,6 +1431,151 @@ class TestPomodoroDados(unittest.TestCase):
         self.assertEqual(run("resumo")["sessions"], 1)
 
 
+class TestPomodoroTarefasEHistorico(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def act(self, **kw):
+        return pomodoro.tarefas_acao(kw, self.dir)
+
+    @staticmethod
+    def ms(d, hh=10, mm=0):
+        return int(__import__("datetime").datetime(2026, 12, d, hh, mm).timestamp() * 1000)
+
+    def test_tarefas_add_edit_select_e_atual(self):
+        st = self.act(action="add", name="  Estudar  ", est=3, project="Faculdade")
+        self.assertEqual((st["tasks"][0]["name"], st["tasks"][0]["est"], st["current"]), ("Estudar", 3, st["tasks"][0]["id"]))
+        self.act(action="add", name="Ler artigo")
+        self.act(action="add", name="")
+        st = self.act(action="add", name="x" * 200, est=500)
+        self.assertEqual((len(st["tasks"]), len(st["tasks"][2]["name"]), st["tasks"][2]["est"]), (3, 80, 99))
+        tid = st["tasks"][1]["id"]
+        st = self.act(action="select", id=tid)
+        self.assertEqual(st["current"], tid)
+        st = self.act(action="edit", id=tid, name="Ler 2 artigos", est=2, note="cap. 3")
+        self.assertEqual((st["tasks"][1]["name"], st["tasks"][1]["note"]), ("Ler 2 artigos", "cap. 3"))
+        with self.assertRaises(ValueError):
+            self.act(action="explodir")
+
+    def test_contar_foco_auto_check_e_proxima(self):
+        self.act(action="add", name="A", est=2)
+        st = self.act(action="add", name="B", est=1)
+        a, b = st["tasks"][0]["id"], st["tasks"][1]["id"]
+        st = self.act(action="count", auto_check=True, bottom=True, auto_next=True)
+        self.assertEqual((st["tasks"][0]["done_count"], st["tasks"][0]["finished"], st["current"]), (1, False, a))
+        st = self.act(action="count", auto_check=True, bottom=True, auto_next=True)
+        self.assertEqual([t["id"] for t in st["tasks"]], [b, a])           # concluída vai para o fim
+        self.assertTrue(st["tasks"][1]["finished"])
+        self.assertEqual(st["current"], b)                                 # avança para a próxima
+        st = self.act(action="count", auto_check=False)                    # sem auto check só soma
+        self.assertEqual((st["tasks"][0]["done_count"], st["tasks"][0]["finished"]), (1, False))
+
+    def test_toggle_mover_limpar_e_zerar(self):
+        for n in "ABC":
+            st = self.act(action="add", name=n, est=2)
+        ids = [t["id"] for t in st["tasks"]]
+        self.act(action="count")
+        st = self.act(action="toggle", id=ids[0], bottom=True)
+        self.assertEqual([t["name"] for t in st["tasks"]], ["B", "C", "A"])
+        self.assertEqual(st["current"], ids[1])                            # A concluída deixa de ser a atual
+        st = self.act(action="move", id=ids[2], to=0)
+        self.assertEqual([t["name"] for t in st["tasks"]], ["C", "B", "A"])
+        st = self.act(action="zero_counts")
+        self.assertTrue(all(t["done_count"] == 0 for t in st["tasks"]))
+        st = self.act(action="clear_done")
+        self.assertEqual([t["name"] for t in st["tasks"]], ["C", "B"])
+        st = self.act(action="clear_all")
+        self.assertEqual((st["tasks"], st["current"]), ([], None))
+
+    def test_modelos_salvar_carregar_apagar_e_arquivo_corrompido(self):
+        self.act(action="add", name="Revisar", est=2, project="P")
+        self.act(action="save_template", name="Rotina")
+        self.act(action="clear_all")
+        st = self.act(action="load_template", name="Rotina")
+        self.assertEqual((st["tasks"][0]["name"], st["tasks"][0]["done_count"], st["tasks"][0]["project"]), ("Revisar", 0, "P"))
+        st = self.act(action="load_template", name="Rotina", replace=True)
+        self.assertEqual(len(st["tasks"]), 1)
+        st = self.act(action="delete_template", name="Rotina")
+        self.assertEqual(st["templates"], [])
+        (self.dir / "tarefas.json").write_text("{lixo", encoding="utf-8")
+        self.assertEqual(pomodoro.read_tasks(self.dir)["tasks"], [])
+        self.assertTrue((self.dir / "tarefas.json.bak").exists())
+
+    def test_registro_guarda_tarefa_e_projeto_e_resumo_soma_por_projeto(self):
+        base = {"start": self.ms(9), "end": self.ms(9) + 50 * 60000, "minutes": 50, "kind": "completo"}
+        pomodoro.append_record({**base, "id": "a", "tarefa": "Estudar", "projeto": "Faculdade"}, self.dir)
+        pomodoro.append_record({**base, "id": "b", "start": self.ms(9, 12), "end": self.ms(9, 12) + 25 * 60000, "minutes": 25,
+                                "projeto": "Faculdade"}, self.dir)
+        pomodoro.append_record({**base, "id": "c", "start": self.ms(8), "end": self.ms(8) + 25 * 60000, "minutes": 25}, self.dir)
+        res = pomodoro.resumo(self.dir, now=__import__("datetime").datetime(2026, 12, 9, 15, 0))
+        self.assertEqual(res["projects"], [{"name": "Faculdade", "minutes": 75}])
+        self.assertEqual(len(res["last30"]), 30)
+        self.assertEqual(res["last30"][-1], {"date": "2026-12-09", "minutes": 75})
+
+    def test_listar_agrupa_em_blocos_e_pagina(self):
+        for i, (hh, mm) in enumerate([(9, 0), (10, 5), (14, 0), (15, 0)]):
+            st = self.ms(9, hh, mm)
+            pomodoro.append_record({"id": f"r{i}", "start": st, "end": st + 50 * 60000, "minutes": 50, "kind": "completo"}, self.dir)
+        res = pomodoro.listar(self.dir, gap_min=20)
+        # 9:00-9:50, 10:05 (gap 15) | 14:00-14:50, 15:00 (gap 10) => dois blocos de 2 focos
+        self.assertEqual([(b["count"], b["minutes"]) for b in res["blocos"]], [(2, 100), (2, 100)])
+        self.assertEqual(res["blocos"][0]["sessions"][0]["id"], "r3")      # mais novo primeiro
+        self.assertEqual(pomodoro.listar(self.dir, pagina=2, por=1)["blocos"][0]["sessions"][-1]["id"], "r0")
+        self.assertEqual(pomodoro.listar(self.dir, por=1)["paginas"], 2)
+
+    def test_editar_apagar_com_backup_e_validacao(self):
+        st = self.ms(9)
+        pomodoro.append_record({"id": "e1", "start": st, "end": st + 50 * 60000, "minutes": 50, "kind": "completo"}, self.dir)
+        pomodoro.append_record({"id": "e2", "start": st + 3600000 * 3, "end": st + 3600000 * 3 + 25 * 60000, "minutes": 25, "kind": "manual"}, self.dir)
+        rec = pomodoro.editar({"id": "e1", "minutes": 40, "tarefa": "Nova"}, self.dir)
+        self.assertEqual((rec["minutes"], rec["end"] - rec["start"], rec["tarefa"]), (40, 40 * 60000, "Nova"))
+        self.assertTrue((self.dir / "historico.jsonl.bak").exists())
+        rec = pomodoro.editar({"id": "e1", "tarefa": ""}, self.dir)
+        self.assertNotIn("tarefa", rec)
+        with self.assertRaises(ValueError):
+            pomodoro.editar({"id": "nao-existe", "minutes": 10}, self.dir)
+        with self.assertRaises(ValueError):
+            pomodoro.editar({"id": "e1", "minutes": 0}, self.dir)
+        self.assertEqual(pomodoro.apagar("e2", self.dir), 1)
+        with self.assertRaises(ValueError):
+            pomodoro.apagar("e2", self.dir)
+        self.assertEqual([r["id"] for r in pomodoro.load_history(self.dir)], ["e1"])
+
+    def test_exportar_csv(self):
+        st = self.ms(9, 14, 30)
+        pomodoro.append_record({"id": "c1", "start": st, "end": st + 25 * 60000, "minutes": 25, "kind": "completo",
+                                "tarefa": "Ler, bem", "projeto": "P"}, self.dir)
+        out = pomodoro.exportar(str(self.dir / "x" / "h.csv"), self.dir)
+        self.assertEqual(out["registros"], 1)
+        rows = list(__import__("csv").reader(open(out["arquivo"], encoding="utf-8")))
+        self.assertEqual(rows[0], ["data", "inicio", "fim", "minutos", "tipo", "tarefa", "projeto"])
+        self.assertEqual(rows[1], ["2026-12-09", "14:30", "14:55", "25", "completo", "Ler, bem", "P"])
+
+    def test_importar_pomofocus_e_idempotente(self):
+        f = self.dir / "pf.json"
+        items = [{"date": "2025-10-01", "start": "08:00", "minutes": 25, "task": "A", "project": "P"},
+                 {"date": "2025-10-01", "start": "09:00", "minutes": 25.0},
+                 {"date": "ruim", "minutes": 25}, {"date": "2025-10-02", "minutes": 0}]
+        f.write_text(json.dumps({"items": items}), encoding="utf-8")
+        self.assertEqual(pomodoro.importar_pomofocus(str(f), self.dir), {"adicionados": 2, "ignorados": 0, "invalidos": 2})
+        self.assertEqual(pomodoro.importar_pomofocus(str(f), self.dir), {"adicionados": 0, "ignorados": 2, "invalidos": 2})
+        hist = pomodoro.load_history(self.dir)
+        self.assertEqual((len(hist), {r["kind"] for r in hist}, hist[0].get("projeto")), (2, {"importado"}, "P"))
+
+    def test_cli_tarefas_listar_exportar(self):
+        env = {**os.environ, "POMODORO_DIR": str(self.dir)}
+        run = lambda *a: json.loads(subprocess.run(["python3", "-I", str(CODE_DIR / "pomodoro.py"), *a], capture_output=True, text=True, env=env).stdout)  # noqa: E731
+        self.assertTrue(run("tarefas", "--acao", json.dumps({"action": "add", "name": "CLI", "est": 2}))["ok"])
+        self.assertEqual(run("tarefas", "--ler")["tasks"][0]["name"], "CLI")
+        self.assertFalse(run("tarefas", "--acao", '{"action":"x"}')["ok"])
+        self.assertEqual(run("listar")["total_blocos"], 0)
+        self.assertEqual(run("exportar", "--saida", str(self.dir / "o.csv"))["registros"], 0)
+
+
 class TestPomodoroNotificacao(unittest.TestCase):
     """pomodoro.py notificar contra um servidor de notificações falso num barramento privado."""
 

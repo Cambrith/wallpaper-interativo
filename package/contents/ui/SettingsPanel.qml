@@ -7,6 +7,7 @@
  * fora de lugar.
  */
 import QtQuick
+import QtCore
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Controls.Basic as B
@@ -659,6 +660,158 @@ Rectangle {
                                     opacity: enabled ? 1 : 0.45
                                     onClicked: panel.host.pomoResetCycles()
                                 }
+                            }
+                        }
+                        Group {
+                            id: taskGroup
+                            title: "Tarefas"
+                            property string editId: ""
+                            function clearForm() { editId = ""; tName.text = ""; tProject.text = ""; tNote.text = ""; tEst.v = 1; }
+                            function submit() {
+                                const name = tName.text.trim();
+                                if (name === "") return;
+                                const base = { name: name, est: tEst.v, project: tProject.text.trim(), note: tNote.text.trim() };
+                                panel.host.pomoTasksAct(editId !== "" ? Object.assign({ action: "edit", id: editId }, base) : Object.assign({ action: "add" }, base));
+                                clearForm();
+                            }
+                            Item {
+                                Layout.fillWidth: true
+                                implicitHeight: formCol.implicitHeight + 24
+                                ColumnLayout {
+                                    id: formCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 14
+                                    spacing: 8
+                                    Text {
+                                        text: taskGroup.editId !== "" ? "Editando tarefa" : "Nova tarefa"
+                                        color: panel.t.ink
+                                        font.family: panel.t.font
+                                        font.pixelSize: panel.fsLabel
+                                        font.weight: Font.Medium
+                                    }
+                                    Field { id: tName; Layout.fillWidth: true; placeholderText: "O que você vai fazer?"; onAccepted: taskGroup.submit() }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Field { id: tProject; Layout.fillWidth: true; placeholderText: "Projeto (opcional)"; onAccepted: taskGroup.submit() }
+                                        Field { id: tNote; Layout.fillWidth: true; placeholderText: "Nota (opcional)"; onAccepted: taskGroup.submit() }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Text { text: "Pomodoros estimados"; color: panel.t.inkDim; font.family: panel.t.font; font.pixelSize: panel.fsDesc }
+                                        Segmented {
+                                            id: tEst
+                                            property int v: 1
+                                            options: [{ v: 1, t: "1" }, { v: 2, t: "2" }, { v: 3, t: "3" }, { v: 4, t: "4" }, { v: 6, t: "6" }, { v: 8, t: "8" }]
+                                            value: v
+                                            onPicked: x => tEst.v = x
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Pill { visible: taskGroup.editId !== ""; text: "Cancelar"; onClicked: taskGroup.clearForm() }
+                                        Pill { text: taskGroup.editId !== "" ? "Salvar" : "Adicionar"; accent: true; onClicked: taskGroup.submit() }
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: panel.host.pomoTasks
+                                Row2 {
+                                    id: taskRow
+                                    required property var modelData
+                                    label: modelData.name
+                                    desc: [`${modelData.done_count}/${modelData.est} pomodoros`, modelData.project, modelData.finished ? "concluída" : ""].filter(x => x).join(" · ")
+                                    Pill {
+                                        text: "Editar"
+                                        onClicked: {
+                                            taskGroup.editId = taskRow.modelData.id;
+                                            tName.text = taskRow.modelData.name;
+                                            tProject.text = taskRow.modelData.project;
+                                            tNote.text = taskRow.modelData.note;
+                                            tEst.v = taskRow.modelData.est;
+                                            tName.forceActiveFocus();
+                                        }
+                                    }
+                                    Pill { text: "Apagar"; onClicked: panel.host.pomoTasksAct({ action: "delete", id: taskRow.modelData.id }) }
+                                }
+                            }
+                            ToggleRow { label: "Concluir ao atingir a estimativa"; desc: "Marca a tarefa como feita quando os pomodoros chegam ao previsto"; key: "PomodoroTaskAutoCheck" }
+                            ToggleRow { label: "Concluídas vão para o fim da lista"; desc: "Mantém as abertas no topo"; key: "PomodoroTaskCheckBottom" }
+                            ToggleRow { label: "Passar para a próxima tarefa"; desc: "Ao concluir, a próxima aberta vira a atual"; key: "PomodoroTaskAutoNext" }
+                            Item {
+                                Layout.fillWidth: true
+                                implicitHeight: tplCol.implicitHeight + 24
+                                Divider { target: parent }
+                                ColumnLayout {
+                                    id: tplCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 14
+                                    spacing: 8
+                                    Text {
+                                        text: "Modelos de lista"
+                                        color: panel.t.ink
+                                        font.family: panel.t.font
+                                        font.pixelSize: panel.fsLabel
+                                        font.weight: Font.Medium
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Field { id: tplName; Layout.fillWidth: true; placeholderText: "Nome do modelo"; onAccepted: tplSave.clicked() }
+                                        Pill {
+                                            id: tplSave
+                                            text: "Salvar lista atual"
+                                            enabled: panel.host.pomoTasks.length > 0 && tplName.text.trim() !== ""
+                                            opacity: enabled ? 1 : 0.45
+                                            onClicked: if (enabled) { panel.host.pomoTasksAct({ action: "save_template", name: tplName.text.trim() }); tplName.text = ""; }
+                                        }
+                                    }
+                                    Repeater {
+                                        model: panel.host.pomoTemplates
+                                        RowLayout {
+                                            id: tplRow
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: `${tplRow.modelData.name} · ${tplRow.modelData.tasks.length} ${tplRow.modelData.tasks.length === 1 ? "tarefa" : "tarefas"}`
+                                                color: panel.t.inkDim
+                                                font.family: panel.t.font
+                                                font.pixelSize: panel.fsDesc
+                                                elide: Text.ElideRight
+                                            }
+                                            Pill { text: "Adicionar"; onClicked: panel.host.pomoTasksAct({ action: "load_template", name: tplRow.modelData.name }) }
+                                            Pill { text: "Substituir"; onClicked: panel.host.pomoTasksAct({ action: "load_template", name: tplRow.modelData.name, replace: true }) }
+                                            Pill { text: "Apagar"; onClicked: panel.host.pomoTasksAct({ action: "delete_template", name: tplRow.modelData.name }) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Group {
+                            title: "Histórico e estatísticas"
+                            Row2 {
+                                label: "A semana começa na"
+                                Segmented {
+                                    options: [{ v: "seg", t: "Segunda" }, { v: "dom", t: "Domingo" }]
+                                    value: panel.cfg.PomodoroWeekStart || "seg"
+                                    onPicked: v => panel.set("PomodoroWeekStart", v)
+                                }
+                            }
+                            ToggleRow { label: "Contar focos interrompidos"; desc: "Focos pulados ou zerados com 5 min ou mais entram nas somas"; key: "PomodoroPartialCounts" }
+                            Row2 {
+                                label: "Exportar histórico"
+                                desc: panel.host.pomoExportMsg !== "" ? panel.host.pomoExportMsg : "CSV com data, horário, minutos, tarefa e projeto"
+                                Pill { text: "Exportar CSV"; accent: true; onClicked: panel.host.pomoHistoryExport() }
+                            }
+                            Row2 {
+                                label: "Pasta dos dados"
+                                desc: "Estado, histórico e tarefas ficam só neste computador"
+                                Pill { text: "Abrir pasta"; onClicked: Qt.openUrlExternally(StandardPaths.writableLocation(StandardPaths.GenericDataLocation) + "/cambrith-wallpaper/pomodoro") }
                             }
                         }
                         Group {

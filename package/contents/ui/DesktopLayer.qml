@@ -252,10 +252,118 @@ Item {
     function pomoRecordFocus(kind, startMs, endMs, minutes) {
         if (wallpaper.isPreview || minutes < 1)
             return;
+        const task = pomoCurrentTask;
         runScript(pomodoroScript, ["registrar", JSON.stringify({
             id: "f" + Math.round(startMs), start: Math.round(startMs), end: Math.round(endMs),
-            minutes: Math.round(minutes), kind: kind, planned: Math.round(pomoTotalSeconds / 60), preset: pomoPresetKey
-        })], null);
+            minutes: Math.round(minutes), kind: kind, planned: Math.round(pomoTotalSeconds / 60), preset: pomoPresetKey,
+            tarefa: task ? task.name : "", projeto: task ? task.project : ""
+        })], r => {
+            pomoStatsRefresh();
+            if (kind === "completo" && task)
+                pomoTasksAct({ action: "count", auto_check: cfg.PomodoroTaskAutoCheck === true,
+                               bottom: cfg.PomodoroTaskCheckBottom !== false, auto_next: cfg.PomodoroTaskAutoNext !== false });
+        });
+    }
+
+    // ---------- tarefas do Pomodoro (arquivo tarefas.json, gerido por pomodoro.py) ----------
+    property var pomoTasks: []
+    property var pomoTemplates: []
+    property string pomoCurrentTaskId: ""
+    readonly property var pomoCurrentTask: {
+        for (let i = 0; i < pomoTasks.length; i++)
+            if (pomoTasks[i].id === pomoCurrentTaskId && !pomoTasks[i].finished)
+                return pomoTasks[i];
+        return null;
+    }
+    // pomodoros que ainda faltam nas tarefas abertas
+    readonly property int pomoTasksRemaining: {
+        let n = 0;
+        for (const t of pomoTasks)
+            if (!t.finished)
+                n += Math.max(1, t.est - t.done_count);
+        return n;
+    }
+    // previsão de término: cada pomodoro restante pede um foco e uma pausa curta (a última dispensa a pausa)
+    function pomoTasksFinishMs() {
+        const n = pomoTasksRemaining;
+        if (n <= 0)
+            return 0;
+        const focusMs = pomoPhaseDuration("focus") * 1000;
+        const breakMs = pomoPhaseDuration("short") * 1000;
+        const first = pomoPhase === "focus" ? Math.max(0, (pomoRunning && pomoEndTimeMs > 0 ? pomoEndTimeMs - Date.now() : pomoRemainingMs)) : focusMs;
+        return Date.now() + first + (n - 1) * (focusMs + breakMs);
+    }
+    function pomoTasksApply(r) {
+        if (!r || !r.ok)
+            return;
+        pomoTasks = r.tasks || [];
+        pomoTemplates = r.templates || [];
+        pomoCurrentTaskId = r.current || "";
+    }
+    function pomoTasksLoad() {
+        if (wallpaper.isPreview)
+            return;
+        runScript(pomodoroScript, ["tarefas", "--ler"], pomoTasksApply);
+    }
+    function pomoTasksAct(act) {
+        if (wallpaper.isPreview)
+            return;
+        runScript(pomodoroScript, ["tarefas", "--acao", JSON.stringify(act)], pomoTasksApply);
+    }
+
+    // ---------- estatísticas e histórico ----------
+    property var pomoStats: null
+    property var pomoHistory: ({ blocos: [], pagina: 1, paginas: 1, total_blocos: 0 })
+    property int pomoHistoryPage: 1
+    function pomoStatsRefresh() {
+        if (wallpaper.isPreview)
+            return;
+        const args = ["resumo", "--semana-inicia", String(cfg.PomodoroWeekStart || "seg")];
+        if (cfg.PomodoroPartialCounts === false)
+            args.push("--sem-parciais");
+        runScript(pomodoroScript, args, r => { if (r && r.ok) pomoStats = r; });
+    }
+    function pomoHistoryRefresh(page) {
+        if (wallpaper.isPreview)
+            return;
+        pomoHistoryPage = Math.max(1, page || pomoHistoryPage);
+        runScript(pomodoroScript, ["listar", "--pagina", String(pomoHistoryPage), "--por", "3"], r => {
+            if (!r || !r.ok)
+                return;
+            if (r.pagina > r.paginas) {
+                pomoHistoryRefresh(r.paginas);
+                return;
+            }
+            pomoHistory = r;
+        });
+    }
+    function pomoHistoryAfterChange() {
+        pomoStatsRefresh();
+        pomoHistoryRefresh(pomoHistoryPage);
+    }
+    function pomoHistoryEdit(obj) {
+        runScript(pomodoroScript, ["editar", JSON.stringify(obj)], r => pomoHistoryAfterChange());
+    }
+    function pomoHistoryDelete(id) {
+        runScript(pomodoroScript, ["apagar", String(id)], r => pomoHistoryAfterChange());
+    }
+    function pomoHistoryAdd(startMs, minutes, task, project) {
+        const mins = Math.max(1, Math.min(600, Math.round(minutes)));
+        runScript(pomodoroScript, ["registrar", JSON.stringify({ start: Math.round(startMs), end: Math.round(startMs + mins * 60000),
+            minutes: mins, kind: "manual", tarefa: task || "", projeto: project || "" })], r => pomoHistoryAfterChange());
+    }
+    property string pomoExportMsg: ""
+    function pomoHistoryExport() {
+        runScript(pomodoroScript, ["exportar"], r => {
+            pomoExportMsg = r && r.ok ? `Salvo em ${String(r.arquivo).replace(/^\/home\/[^/]+/, "~")}` : "Não foi possível exportar";
+            pomoExportMsgTimer.restart();
+        });
+    }
+    Timer { id: pomoExportMsgTimer; interval: 6000; onTriggered: layer.pomoExportMsg = "" }
+    function pomoFmtHours(min) {
+        const m = Math.round(min);
+        if (m < 60) return m + " min";
+        return Math.floor(m / 60) + "h" + (m % 60 > 0 ? String(m % 60).padStart(2, "0") : "");
     }
     // foco interrompido (pular, zerar, trocar ritmo): com 5 min ou mais de foco corrido vira registro parcial
     function pomoRecordPartial() {
@@ -1457,7 +1565,7 @@ Item {
             eqBands: parsedEqBands(),
             accent: String(theme.accent),
             visible: wallpaper.desktopVisible,
-            pomodoroActive: (typeof player !== "undefined" && player && player.cardMode === "pomodoro") || layer.pomoRunning,
+            pomodoroActive: (typeof player !== "undefined" && player && player.isPomodoro) || layer.pomoRunning,
             pomoSoundStyle: cfg.PomodoroSoundStyle || "sino",
             pomoSoundVolume: Math.max(0.05, Math.min(1, (Number(cfg.PomodoroSoundVolume) || 70) / 100)),
             noiseActive: layer.pomoNoiseActive,
@@ -1476,6 +1584,8 @@ Item {
             }
             if (key === "PomodoroFocusMin" || key === "PomodoroShortMin" || key === "PomodoroLongMin")
                 layer.pomoApplyConfig();
+            if (key === "PomodoroWeekStart" || key === "PomodoroPartialCounts")
+                layer.pomoStatsRefresh();
             if (key === "FocusDoNotDisturb" && layer.focusMode)
                 layer.syncSystemDnd(!!value);
             if (key === "ClockShowWeather" || key === "WeatherCity")
@@ -1788,6 +1898,8 @@ Item {
             pomoLoaded = true;
         else
             runScript(pomodoroScript, ["estado", "--ler"], r => pomoRestore(r && r.ok ? r.estado : null));
+        pomoTasksLoad();
+        pomoStatsRefresh();
         if (!wallpaper.isPreview) {
             if (cfg.MprisEnabled) ensureMpris();
             if (cfg.ClockShowWeather && String(cfg.WeatherCity || "").trim() !== "") refreshWeather(false);

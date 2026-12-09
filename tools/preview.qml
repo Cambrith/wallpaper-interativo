@@ -242,6 +242,57 @@ Window {
         onTriggered: {
             shot("1c-pomodoro", () => {
                 const pl = layer.children.find(c => c.keyX === "PlayerX");
+                layer.pomoTasks = [
+                    { id: "a", name: "Revisar capítulo 4", est: 4, done_count: 2, note: "", project: "Faculdade", finished: false },
+                    { id: "b", name: "Lista de exercícios", est: 2, done_count: 0, note: "pág. 80", project: "Faculdade", finished: false },
+                    { id: "c", name: "Responder e-mails", est: 1, done_count: 1, note: "", project: "", finished: true }
+                ];
+                layer.pomoCurrentTaskId = "a";
+                const day = (n, m) => ({ date: Qt.formatDate(new Date(Date.now() - n * 86400000), "yyyy-MM-dd"), minutes: m });
+                layer.pomoStats = {
+                    today: { minutes: 85 }, week: { minutes: 410, days: [day(6, 50), day(5, 120), day(4, 0), day(3, 75), day(2, 100), day(1, 0), day(0, 85)] },
+                    total_minutes: 10080, streak: 4, days_used: 40,
+                    last30: Array.from({ length: 30 }, (_, i) => day(29 - i, (i * 37) % 130)),
+                    projects: [{ name: "Faculdade", minutes: 300 }, { name: "Trabalho", minutes: 110 }]
+                };
+                const t0 = Date.now() - 3600000 * 5;
+                layer.pomoHistory = { pagina: 1, paginas: 3, total_blocos: 7, blocos: [
+                    { start: t0, end: t0 + 6000000, minutes: 100, count: 2, sessions: [
+                        { id: "x1", start: t0 + 3000000, end: t0 + 6000000, minutes: 50, kind: "completo", tarefa: "Revisar capítulo 4" },
+                        { id: "x2", start: t0, end: t0 + 3000000, minutes: 50, kind: "completo", tarefa: "Revisar capítulo 4" }] },
+                    { start: t0 - 86400000, end: t0 - 86400000 + 1500000, minutes: 25, count: 1, sessions: [
+                        { id: "x3", start: t0 - 86400000, end: t0 - 86400000 + 1500000, minutes: 25, kind: "parcial", tarefa: "" }] }
+                ] };
+                pl.setCardMode("tasks");
+                tasksShot.start();
+            });
+        }
+    }
+    Timer {
+        id: tasksShot; interval: 450
+        onTriggered: {
+            shot("1g-tarefas", () => {
+                const pl = layer.children.find(c => c.keyX === "PlayerX");
+                pl.setCardMode("stats");
+                statsShot.start();
+            });
+        }
+    }
+    Timer {
+        id: statsShot; interval: 450
+        onTriggered: {
+            shot("1h-estatisticas", () => {
+                const pl = layer.children.find(c => c.keyX === "PlayerX");
+                pl.setCardMode("pomodoro");
+                backShot.start();
+            });
+        }
+    }
+    Timer {
+        id: backShot; interval: 450
+        onTriggered: {
+            shot("1i-pomodoro-rodape", () => {
+                const pl = layer.children.find(c => c.keyX === "PlayerX");
                 layer.pomoPause();
                 const focusAfterPause = layer.focusMode;
                 pl.returnToMusic();
@@ -291,15 +342,16 @@ Window {
     Timer {
         id: tmr; interval: 450
         property int n: 0
-        readonly property var secs: ["fundo", "foco", "relogio", "musicas", "desempenho"]
+        readonly property var secs: ["fundo", "foco", "foco-fim", "relogio", "musicas", "desempenho"]
         onTriggered: {
             const corner = layer.children.find(c => c.hasOwnProperty("panelOpen"));
             const panel = corner.children.find(c => c.hasOwnProperty("section"));
             const flick = findFlick(panel);
             if (n === 0) { shot("2-canto", () => { corner.openPanel(); n++; start(); }); return; }
             if (n >= 1 && n <= secs.length) {
-                panelSection(secs[n - 1]);
-                if (flick) flick.contentY = 0;
+                const atEnd = secs[n - 1] === "foco-fim";
+                panelSection(atEnd ? "foco" : secs[n - 1]);
+                if (flick) flick.contentY = atEnd ? Math.max(0, flick.contentHeight - flick.height) : 0;
                 n++;
                 delayShot.name = "3-painel-" + secs[n - 2];
                 delayShot.start();
