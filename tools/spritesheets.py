@@ -52,7 +52,6 @@ GENERIC_CFG = {"legs": 12, "eyes": [(6, 4), (9, 4)]}
 CFG = {
     "claude": {"legs": 10, "eyes": [(4, 3), (5, 3), (4, 4), (5, 4), (10, 3), (11, 3), (10, 4), (11, 4)], "diagonal": True},
     "antigravity": {"legs": 10, "eyes": [(5, 5), (6, 5), (9, 5), (10, 5), (5, 6), (6, 6), (9, 6), (10, 6)]},
-    "chatgpt": {"legs": 14, "eyes": [(6, 5), (9, 5)]},
     "codex": {"legs": 14, "eyes": [(9, 7), (10, 7), (11, 7)]},  # o cursor "_" da telinha apaga ao piscar
     "deepseek": {"legs": 12, "eyes": [(3, 7)]},
     "copilot": {"legs": 14, "eyes": [(5, 6), (6, 6), (10, 6), (11, 6)]},

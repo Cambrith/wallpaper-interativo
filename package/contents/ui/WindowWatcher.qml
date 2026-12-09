@@ -29,7 +29,6 @@ Item {
             nod: ["io.n8n.nod", "nod"],
             minerva: ["minerva", "auren"],
             codex: ["chatgpt"],
-            chatgpt: ["chatgpt"],
             copilot: ["copilot"],
             deepseek: ["deepseek"],
             cursor: ["cursor"]

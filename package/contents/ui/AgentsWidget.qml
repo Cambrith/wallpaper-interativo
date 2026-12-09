@@ -56,7 +56,7 @@ Movable {
     // Cada agente fica com um único PC enquanto estiver aberto: tenta sempre a sua mesa preferida e,
     // se ela estiver ocupada, pega a próxima livre. A posição na lista não move ninguém de mesa.
     readonly property var preferredDesk: ({
-        "claude": 0, "codex": 1, "chatgpt": 2, "antigravity": 3, "gemini": 2, "copilot": 3,
+        "claude": 0, "codex": 1, "antigravity": 3, "gemini": 2, "copilot": 3,
         "deepseek": 1, "cursor": 0, "minerva": 2, "minerva_dev": 2, "nod": 3, "opencode": 1
     })
     property var deskKeys: ["", "", "", ""]
@@ -106,9 +106,6 @@ Movable {
         "codex":       { speed: 2.5, tempo: 2, glyph: ">_", float: true, beats: [
             { at: "desk", act: "sit", t: 10 }, { at: "desk", dx: 10, act: "stretch", t: 6 }, { at: "desk", dx: -10, act: "stretch", t: 6 },
             { at: "window", act: "stargaze", t: 14 }, { at: "desk", act: "nap", t: 16 }] },
-        "chatgpt":     { speed: 2.5, tempo: 1, glyph: "Aa", beats: [
-            { at: "desk", act: "sit", t: 8 }, { at: "neighbor", act: "chat", t: 12 }, { at: "coffee", act: "sip", t: 8 },
-            { at: "neighbor", act: "chat", t: 10 }, { at: "mid", act: "think", t: 6 }] },
         "antigravity": { speed: 3.5, tempo: 1, glyph: "↑", hop: true, beats: [
             { at: "desk", act: "sit", t: 6 }, { at: "window", act: "stargaze", t: 8 }, { at: "shelf", act: "read", t: 6 },
             { at: "plant", act: "water", t: 6 }, { at: "desk", dx: 8, act: "stretch", t: 6 }] },
@@ -194,7 +191,7 @@ Movable {
         running: animTimer.running && aw.visibleList.length > 0
         onTriggered: aw.frameTick = (aw.frameTick + 1) % 840
     }
-    readonly property var sheetMascots: ["claude", "antigravity", "chatgpt", "codex", "deepseek", "copilot", "gemini", "nod",
+    readonly property var sheetMascots: ["claude", "antigravity", "codex", "deepseek", "copilot", "gemini", "nod",
         "minerva", "minerva_dev", "cursor", "generic", "aider", "amp", "cline", "goose", "grok", "hermes", "kiro", "mistral",
         "opencode", "perplexity", "pi", "qwen", "warp", "windsurf"]
     function sheetSource(mascot) {
@@ -222,7 +219,7 @@ Movable {
 
     function mascotSource(mascot, st, tick) {
         const known = ["claude", "antigravity", "nod", "minerva_dev", "minerva", "codex", "gemini", "generic",
-                       "deepseek", "copilot", "cursor", "chatgpt", "opencode", "hermes", "goose", "windsurf", "kiro",
+                       "deepseek", "copilot", "cursor", "opencode", "hermes", "goose", "windsurf", "kiro",
                        "warp", "perplexity", "mistral", "qwen", "pi", "aider", "grok", "cline", "amp"];
         const name = known.indexOf(mascot) >= 0 ? mascot : "generic";
         let pose = "idle";

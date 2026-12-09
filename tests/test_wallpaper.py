@@ -1208,7 +1208,7 @@ class TestAgentes(unittest.TestCase):
             res2 = self._collect(root, procs, now)
             self.assertEqual(res2["agents"][0]["state"], "idle")
 
-    def test_chatgpt_app_chat_is_not_codex_and_cpu_alone_is_not_work(self):
+    def test_chatgpt_app_chats_count_as_codex_and_cpu_alone_is_not_work(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             now = time.time()
@@ -1235,12 +1235,12 @@ class TestAgentes(unittest.TestCase):
             rollout("rollout-chat.jsonl", "chat1", "/home/u/Documents/Codex/2026-12-08/oi", [started, answer])
             rollout("rollout-proj.jsonl", "proj1", "/home/u/Projetos/api", [started, {"type": "response_item", "payload": {"type": "function_call", "name": "apply_patch"}}])
             res = self._collect(root, app, now)
-            by_id = {a["id"]: a for a in res["agents"]}
-            self.assertEqual(set(by_id), {"chatgpt", "codex"})
-            self.assertEqual(by_id["chatgpt"]["state"], "think")
-            self.assertEqual(by_id["chatgpt"]["task"], "Escrevendo resposta")
-            self.assertEqual(by_id["codex"]["state"], "edit")
-            self.assertEqual(by_id["codex"]["project"], "api")
+            # conversa do app e projeto: um único mascote Codex com as duas sessões trabalhando
+            self.assertEqual([a["id"] for a in res["agents"]], ["codex"])
+            codex = res["agents"][0]
+            self.assertEqual(codex["count"], 2)
+            self.assertEqual(codex["active_count"], 2)
+            self.assertEqual({s["state"] for s in codex["sessions"]}, {"think", "edit"})
             self.assertEqual(res["summary"]["working"], 2)
 
     def test_resumed_old_chat_found_via_thread_index_with_big_turn(self):
@@ -1266,7 +1266,7 @@ class TestAgentes(unittest.TestCase):
             conn.close()
             app = [{"pid": 900, "ppid": 1, "comm": "ChatGPT", "argv": ["/opt/chatgpt/ChatGPT"], "cmdline": "/opt/chatgpt/ChatGPT", "cwd": "/", "ticks": 0, "uptime_min": 3}]
             res = self._collect(root, app, now)
-            self.assertEqual([a["id"] for a in res["agents"]], ["chatgpt"])
+            self.assertEqual([a["id"] for a in res["agents"]], ["codex"])
             self.assertEqual(res["agents"][0]["state"], "think")
             self.assertEqual(res["agents"][0]["title"], "Ajustar folha")
 

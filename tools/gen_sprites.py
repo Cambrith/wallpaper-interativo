@@ -786,7 +786,7 @@ def generate_mascots():
         ],
     )
 
-    # mascotes extras: Codex (pet oficial do app), DeepSeek, Copilot, Cursor, ChatGPT e robôs por cor de marca
+    # mascotes extras: Codex (pet oficial do app), DeepSeek, Copilot, Cursor e robôs por cor de marca
     for name, (pal, rows) in extra_mascots().items():
         mascots[name] = make_full_frames(pal, rows)
 

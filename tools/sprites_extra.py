@@ -1,4 +1,4 @@
-"""Mascotes pixel-art 16x16 adicionais do estúdio de agentes (Codex oficial, DeepSeek, Copilot, Cursor, ChatGPT
+"""Mascotes pixel-art 16x16 adicionais do estúdio de agentes (Codex oficial, DeepSeek, Copilot, Cursor
 e robôs com a cor de marca de cada agente CLI). Importado por gen_sprites.py."""
 
 
@@ -175,36 +175,6 @@ CURSOR_ROWS = {
     "work2": _CU_HEAD + [".....KKKKKKKTK..", "....KDDDDDDKK...", "....KDDDDDDK....", "....KDDKKDDK....", "....KKK..KKK...."],
 }
 
-# ---------- ChatGPT (flor/nó verde-azulado #10A37F) ----------
-CHATGPT_PAL = {
-    "K": _hex("#06261d"),
-    "G": _hex("#10a37f"),
-    "L": _hex("#5fd3b0"),
-    "D": _hex("#0b7a5e"),
-    "W": _hex("#ecfdf5"),
-    "E": _hex("#0f172a"),
-}
-_GP_HEAD = [
-    "................",
-    ".....KKKKKK.....",
-    "...KKLLLLLLKK...",
-    "..KLLGWWWWGLDK..",
-    ".KLGWWGGGGWWGDK.",
-    ".KLWWGEGGEGWWDK.",
-    ".KGWGGGGGGGGWDK.",
-    ".KGWWGGEEGGWWDK.",
-    ".KDGWWGGGGWWGDK.",
-    "..KDDGWWWWGDDK..",
-    "...KKDDDDDDKK...",
-]
-CHATGPT_ROWS = {
-    "idle": _GP_HEAD + [".....KGGGGK.....", "....KGLLLLGK....", "....KDGGGGDK....", "....KDDKKDDK....", "....KKK..KKK...."],
-    "walk1": _GP_HEAD + [".....KGGGGK.....", "....KGLLLLGK....", "....KDGGGGDK....", "...KDDK..KDDK...", "...KKK....KKK..."],
-    "walk2": _GP_HEAD + [".....KGGGGK.....", "....KGLLLLGK....", "....KDGGGGDK....", ".....KDDKDDK....", ".....KKKKKK....."],
-    "work1": _GP_HEAD + ["...KGKGGGGK.....", "....KKLLLLGK....", ".....KGGGGDK....", "....KDDKKDDK....", "....KKK..KKK...."],
-    "work2": _GP_HEAD + [".....KGGGGKGK...", "....KGLLLLKK....", "....KDGGGGK.....", "....KDDKKDDK....", "....KKK..KKK...."],
-}
-
 # ---------- robôs com a cor de marca (agentes CLI sem mascote próprio) ----------
 BRAND_ROBOTS = {
     "opencode": "#8bd47e",
@@ -261,7 +231,6 @@ def extra_mascots():
         "deepseek": (DEEPSEEK_PAL, DEEPSEEK_ROWS),
         "copilot": (COPILOT_PAL, COPILOT_ROWS),
         "cursor": (CURSOR_PAL, CURSOR_ROWS),
-        "chatgpt": (CHATGPT_PAL, CHATGPT_ROWS),
     }
     for name, color in BRAND_ROBOTS.items():
         out[name] = (robot_palette(color), ROBOT_ROWS)
