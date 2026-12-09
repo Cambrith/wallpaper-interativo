@@ -47,7 +47,7 @@ Window {
             "MusicPlaylist": "", "MusicVolume": 60, "Shuffle": true, "RepeatCount": -1, "AutoplayMusic": false,
             "Normalize": true, "Crossfade": 0, "SmoothPause": true, "ResumePlayback": true,
             "LastTrack": "", "LastPos": 0, "CoverColors": true, "ShowLyrics": true, "LyricsOnline": false, "LyricsKaraoke": true, "LyricsShowNext": true,
-            "MprisEnabled": true, "ShowPomodoro": true, "PomodoroFocusMin": 25, "PomodoroShortMin": 5, "PomodoroLongMin": 15,
+            "MprisEnabled": true, "ShowPomodoro": true, "PomodoroWhiteNoise": true, "PomodoroNoiseVolume": 40, "PomodoroFocusMin": 25, "PomodoroShortMin": 5, "PomodoroLongMin": 15,
             "PomodoroAutoFocusMode": true, "PomodoroAutoBreak": false, "PomodoroAutoFocus": false,
             "PomodoroSoundStart": true, "PomodoroSoundEnd": true, "PomodoroSoundStyle": "sino", "PomodoroSoundVolume": 70,
             "PomodoroWhiteNoise": true, "PomodoroNoiseVolume": 40,
