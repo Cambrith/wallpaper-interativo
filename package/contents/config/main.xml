@@ -90,6 +90,20 @@
     <entry name="PomodoroShortMin" type="Int"><default>5</default></entry>
     <entry name="PomodoroLongMin" type="Int"><default>15</default></entry>
     <entry name="PomodoroLongEvery" type="Int"><default>4</default></entry>
+    <entry name="PomodoroColorFocus" type="String"><default>#E53935</default></entry>
+    <entry name="PomodoroColorShort" type="String"><default>#2A9D8F</default></entry>
+    <entry name="PomodoroColorLong" type="String"><default>#E07B2E</default></entry>
+    <entry name="PomodoroShowEnd" type="Bool"><default>true</default></entry>
+    <entry name="PomodoroNotify" type="Bool"><default>true</default></entry>
+    <entry name="PomodoroSoundRepeat" type="Int"><default>1</default></entry>
+    <entry name="PomodoroReminderMode" type="String"><default>off</default></entry>
+    <entry name="PomodoroReminderMin" type="Int"><default>5</default></entry>
+    <entry name="PomodoroNoiseType" type="String"><default>ruido</default></entry>
+    <entry name="PomodoroWeekStart" type="String"><default>seg</default></entry>
+    <entry name="PomodoroPartialCounts" type="Bool"><default>true</default></entry>
+    <entry name="PomodoroTaskAutoCheck" type="Bool"><default>false</default></entry>
+    <entry name="PomodoroTaskCheckBottom" type="Bool"><default>true</default></entry>
+    <entry name="PomodoroTaskAutoNext" type="Bool"><default>true</default></entry>
     <entry name="PomodoroAutoFocusMode" type="Bool"><default>true</default></entry>
     <entry name="PomodoroAutoBreak" type="Bool"><default>false</default></entry>
     <entry name="PomodoroAutoFocus" type="Bool"><default>false</default></entry>

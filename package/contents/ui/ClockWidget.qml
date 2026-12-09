@@ -272,7 +272,7 @@ Movable {
             horizontalAlignment: clock.align
             topPadding: 2
             text: clock.metaString
-            color: clock.pomoInClock ? "#EF5350" : Qt.rgba(0.93, 0.95, 0.98, 0.62)
+            color: clock.pomoInClock ? clock.host.pomoColorLight : Qt.rgba(0.93, 0.95, 0.98, 0.62)
             font.family: clock.host.theme.font
             font.pixelSize: Math.max(12, Math.round(clock.cfg.ClockSize * 0.145))
             font.weight: clock.pomoInClock ? Font.Medium : Font.Normal

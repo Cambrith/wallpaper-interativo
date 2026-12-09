@@ -167,6 +167,7 @@ Item {
     function pomoSetPhase(phase, notice) {
         pomoPhase = phase;
         pomoFocusStartMs = 0;
+        pomoLastReminderKey = -1;
         pomoTotalSeconds = pomoPhaseDuration(phase);
         pomoRemainingMs = pomoTotalSeconds * 1000;
         pomoSecondsLeft = pomoTotalSeconds;
@@ -192,7 +193,11 @@ Item {
     function playPomoSound(kind) {
         const style = cfg.PomodoroSoundStyle || "sino";
         const vol = Math.max(0.1, Math.min(1, (Number(cfg.PomodoroSoundVolume) || 70) / 100));
-        music.command("pomoSound", { kind: kind, style: style, volume: vol });
+        const repeat = (kind === "end_focus" || kind === "end_break") ? Math.max(1, Math.min(3, Number(cfg.PomodoroSoundRepeat) || 1)) : 1;
+        music.command("pomoSound", { kind: kind, style: style, volume: vol, repeat: repeat });
+    }
+    function pomoCancelSound() {
+        music.command("pomoSoundCancel", {});
     }
     function testPomoSound(kind) {
         playPomoSound(kind);
@@ -304,6 +309,8 @@ Item {
 
     function pomoStart(opts) {
         pomoNotice = "";
+        pomoSwitchPending = "";
+        pomoCancelSound();
         pomoRollDay();
         haltMusicForPomodoro();
         if (pomoRemainingMs <= 0) {
@@ -326,6 +333,7 @@ Item {
         pomoPersist();
     }
     function pomoPause() {
+        pomoCancelSound();
         if (pomoRunning && pomoEndTimeMs > 0) {
             pomoRemainingMs = Math.max(0, Math.round(pomoEndTimeMs - Date.now()));
             pomoSecondsLeft = Math.ceil(pomoRemainingMs / 1000);
@@ -342,6 +350,7 @@ Item {
         else pomoStart();
     }
     function pomoReset() {
+        pomoCancelSound();
         pomoRecordPartial();
         pomoRunning = false;
         pomoEndTimeMs = 0;
@@ -352,6 +361,7 @@ Item {
         pomoPersist();
     }
     function pomoSkip() {
+        pomoCancelSound();
         pomoRecordPartial();
         pomoRunning = false;
         pomoEndTimeMs = 0;
@@ -371,6 +381,7 @@ Item {
         const o = opts || {};
         const wasFocus = (pomoPhase === "focus");
         const endMs = o.endMs || Date.now();
+        const doneMin = Math.round(pomoTotalSeconds / 60);
         pomoRollDay();
         pomoRunning = false;
         pomoEndTimeMs = 0;
@@ -386,16 +397,147 @@ Item {
             pomoCycleIndex = pomoCycleIndex + 1;
             const nextP = (pomoCycleIndex % pomoLongEvery === 0) ? "long" : "short";
             pomoSetPhase(nextP, o.notice || (nextP === "long" ? "Foco concluído · pausa longa pronta" : "Foco concluído · pausa curta pronta"));
-            if (!!cfg.PomodoroAutoBreak && !o.restored)
+            const autoBreak = !!cfg.PomodoroAutoBreak && !o.restored;
+            if (!o.restored)
+                pomoNotify("fim_foco", doneMin, autoBreak);
+            if (autoBreak)
                 pomoStart({ silent: true });
         } else {
             pomoSetPhase("focus", o.notice || "Pausa concluída · pronto para focar");
-            if (!!cfg.PomodoroAutoFocus && !o.restored)
+            const autoFocus = !!cfg.PomodoroAutoFocus && !o.restored;
+            if (!o.restored)
+                pomoNotify("fim_pausa", doneMin, autoFocus);
+            if (autoFocus)
                 pomoStart({ silent: true });
         }
         sendSettings();
         pomoPersist();
     }
+    // ---------- cores por fase (editáveis nos ajustes): a cor muda com uma animação única ----------
+    function pomoColorOr(str, fallback) {
+        try { return Qt.color(String(str)); } catch (e) { return Qt.color(fallback); }
+    }
+    readonly property color pomoColorTarget: pomoPhase === "short" ? pomoColorOr(cfg.PomodoroColorShort, "#2A9D8F")
+        : (pomoPhase === "long" ? pomoColorOr(cfg.PomodoroColorLong, "#E07B2E") : pomoColorOr(cfg.PomodoroColorFocus, "#E53935"))
+    property color pomoColor: pomoColorTarget
+    Behavior on pomoColor { ColorAnimation { duration: 400; easing.type: Easing.InOutCubic } }
+    readonly property color pomoColorLight: Qt.lighter(pomoColor, 1.18)
+    readonly property color pomoColorDeep: Qt.darker(pomoColor, 1.4)
+    readonly property color pomoBar: Qt.lighter(pomoColor, 1.35)
+    readonly property color pomoSoft: Qt.lighter(pomoColor, 1.9)
+    readonly property color pomoCardColor: Qt.rgba(Qt.darker(pomoColor, 2.5).r, Qt.darker(pomoColor, 2.5).g, Qt.darker(pomoColor, 2.5).b, 0.90)
+
+    // ---------- troca direta de fase (clique na aba): com tempo corrido pede um segundo clique ----------
+    property string pomoSwitchPending: ""
+    function pomoElapsedMs() {
+        const rem = pomoRunning && pomoEndTimeMs > 0 ? Math.max(0, pomoEndTimeMs - Date.now()) : pomoRemainingMs;
+        return Math.max(0, pomoTotalSeconds * 1000 - rem);
+    }
+    function pomoSelectPhase(phase) {
+        if (phase === pomoPhase)
+            return;
+        if ((pomoRunning || pomoElapsedMs() >= 60000) && pomoSwitchPending !== phase) {
+            pomoSwitchPending = phase;
+            pomoNotice = "Clique de novo para trocar e descartar o tempo corrido";
+            pomoSwitchTimer.restart();
+            return;
+        }
+        pomoSwitchPending = "";
+        pomoCancelSound();
+        pomoRecordPartial();
+        pomoRunning = false;
+        pomoEndTimeMs = 0;
+        if (focusMode)
+            setFocusMode(false, false);
+        pomoSetPhase(phase, "");
+        sendSettings();
+        pomoPersist();
+    }
+    Timer {
+        id: pomoSwitchTimer
+        interval: 4000
+        onTriggered: {
+            if (layer.pomoSwitchPending !== "") {
+                layer.pomoSwitchPending = "";
+                layer.pomoNotice = "";
+            }
+        }
+    }
+
+    // ---------- notificações do Plasma: fim de fase (com botões) e lembretes durante o foco ----------
+    property int pomoNotifToken: 0
+    property string pomoNotifyKind: ""
+    property int pomoNotifyDoneMin: 0
+    property bool pomoNotifyAuto: false
+    property int pomoLastReminderKey: -1
+    function pomoNotify(kind, doneMin, auto) {
+        if (wallpaper.isPreview || cfg.PomodoroNotify === false)
+            return;
+        pomoNotifyKind = kind;
+        pomoNotifyDoneMin = doneMin;
+        pomoNotifyAuto = !!auto;
+        pomoNotifyTimer.restart();   // dá tempo de o Não Perturbe ser liberado antes de avisar
+    }
+    Timer {
+        id: pomoNotifyTimer
+        interval: 900
+        onTriggered: layer.pomoSendNotification()
+    }
+    function pomoSendNotification() {
+        const kind = pomoNotifyKind;
+        const token = ++pomoNotifToken;
+        const phase = pomoPhase;
+        const auto = pomoNotifyAuto;
+        const nextMin = Math.round(pomoPhaseDuration(phase) / 60);
+        const label = phase === "long" ? "pausa longa" : (phase === "short" ? "pausa curta" : "foco");
+        let title, body, action;
+        if (kind === "fim_foco") {
+            title = `Foco concluído · ${pomoNotifyDoneMin} min`;
+            body = auto ? `A ${label} de ${nextMin} min começou · ${pomoCompleted}º foco de hoje`
+                        : `A ${label} de ${nextMin} min está pronta · ${pomoCompleted}º foco de hoje`;
+            action = phase === "long" ? "Iniciar pausa longa" : "Iniciar pausa";
+        } else {
+            title = "Pausa concluída";
+            body = auto ? `O foco de ${nextMin} min começou` : `Pronto para o próximo foco de ${nextMin} min`;
+            action = "Iniciar foco";
+        }
+        const args = ["notificar", "--titulo", title, "--corpo", body];
+        if (auto)
+            args.push("--sem-acoes", "--timeout-ms", "8000");
+        else
+            args.push("--acao", "iniciar:" + action, "--acao", "pular:Pular", "--espera", "300");
+        runScript(pomodoroScript, args, r => {
+            if (!r || auto || token !== pomoNotifToken || pomoRunning || pomoPhase !== phase)
+                return;
+            if (r.acao === "iniciar") pomoStart();
+            else if (r.acao === "pular") pomoSkip();
+        });
+    }
+    // lembrete discreto durante o foco: a cada N min ou nos últimos N min
+    function pomoCheckReminder(remMs) {
+        if (pomoPhase !== "focus" || wallpaper.isPreview)
+            return;
+        const mode = String(cfg.PomodoroReminderMode || "off");
+        const n = Math.max(1, Number(cfg.PomodoroReminderMin) || 5);
+        let key = -1;
+        if (mode === "last") {
+            if (pomoTotalSeconds > n * 60 && remMs <= n * 60000 && remMs > n * 60000 - 2000)
+                key = 0;
+        } else if (mode === "every") {
+            const el = pomoTotalSeconds * 1000 - remMs;
+            const idx = Math.floor(el / (n * 60000));
+            if (idx >= 1 && el - idx * n * 60000 < 2000 && remMs > 60000)
+                key = idx;
+        }
+        if (key < 0 || key === pomoLastReminderKey)
+            return;
+        pomoLastReminderKey = key;
+        const left = Math.ceil(remMs / 60000);
+        runScript(pomodoroScript, ["notificar", "--titulo", mode === "last" ? `Faltam ${left} min de foco` : `${key * n} min de foco`,
+            "--corpo", mode === "last" ? "Hora de ir fechando o que está em andamento" : `Faltam ${left} min para o fim`,
+            "--sem-acoes", "--timeout-ms", "6000"], null);
+    }
+
     function pomoFmt(secs) {
         const s = Math.max(0, Math.floor(secs));
         return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
@@ -413,6 +555,7 @@ Item {
             const secs = Math.ceil(remMs / 1000);
             if (secs !== layer.pomoSecondsLeft)
                 layer.pomoSecondsLeft = secs;
+            layer.pomoCheckReminder(remMs);
             if (remMs <= 0)
                 layer.pomoFinishPhase();
         }
@@ -1316,9 +1459,10 @@ Item {
             visible: wallpaper.desktopVisible,
             pomodoroActive: (typeof player !== "undefined" && player && player.cardMode === "pomodoro") || layer.pomoRunning,
             pomoSoundStyle: cfg.PomodoroSoundStyle || "sino",
-            pomoSoundVolume: Math.max(0.1, Math.min(1, (Number(cfg.PomodoroSoundVolume) || 70) / 100)),
+            pomoSoundVolume: Math.max(0.05, Math.min(1, (Number(cfg.PomodoroSoundVolume) || 70) / 100)),
             noiseActive: layer.pomoNoiseActive,
-            noiseVolume: Math.max(0.05, Math.min(1, (Number(cfg.PomodoroNoiseVolume) || 40) / 100))
+            noiseVolume: Math.max(0.05, Math.min(1, (Number(cfg.PomodoroNoiseVolume) || 40) / 100)),
+            noiseType: String(cfg.PomodoroNoiseType || "ruido")
         })})`);
     }
 

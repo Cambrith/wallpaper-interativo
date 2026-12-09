@@ -27,7 +27,10 @@ Movable {
     property int pomoPhraseSeed: 0
     readonly property bool lyricsEnabled: !!cfg.ShowLyrics && !compact
     onLyricsEnabledChanged: if (!lyricsEnabled && cardMode === "lyrics") setCardMode("music")
-    readonly property string pomoPhrase: {
+    readonly property string pomoEndPrefix: (pw.host.pomoRunning && cfg.PomodoroShowEnd !== false && pw.host.pomoEndTimeMs > 0)
+        ? "Termina às " + Qt.formatTime(new Date(pw.host.pomoEndTimeMs), cfg.Clock12h ? "h:mm AP" : "HH:mm") + " · " : ""
+    readonly property string pomoPhrase: pw.host.pomoNotice !== "" ? pw.host.pomoNotice : pomoEndPrefix + pomoPhraseBase
+    readonly property string pomoPhraseBase: {
         if (pw.host.pomoNotice !== "")
             return pw.host.pomoNotice;
         const idx = pw.host.pomoCompleted + pw.pomoPhraseSeed;
@@ -112,10 +115,10 @@ Movable {
     Behavior on musicAccent { ColorAnimation { duration: 600; easing.type: Easing.InOutQuad } }
 
     readonly property bool isPomodoro: cardMode === "pomodoro"
-    readonly property color pomoPrimary: host.pomoPhase === "focus" ? "#E53935" : "#EF5350"
-    readonly property color pomoDeep: "#D32F2F"
-    readonly property color pomoHover: "#EF5350"
-    readonly property color pomoPressed: "#C62828"
+    readonly property color pomoPrimary: host.pomoColor
+    readonly property color pomoDeep: host.pomoColorDeep
+    readonly property color pomoHover: host.pomoColorLight
+    readonly property color pomoPressed: host.pomoColorDeep
     readonly property color accent: isPomodoro ? pomoPrimary : musicAccent
 
     // letra sincronizada: relógio de áudio compensado, palavra real e ataque vocal imediato
@@ -355,12 +358,12 @@ Movable {
                : content.implicitHeight)))) + (pw.compact ? 24 : 36)
         Behavior on height { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
         radius: pw.t.radius
-        color: pw.isPomodoro ? Qt.rgba(0.40, 0.08, 0.08, 0.90)
+        color: pw.isPomodoro ? pw.host.pomoCardColor
              : (pw.cardMode === "browse" ? pw.t.glassStrong : pw.t.glass)
         Behavior on color { ColorAnimation { duration: 280; easing.type: Easing.InOutCubic } }
         border.width: 1
         border.color: pw.isPomodoro
-            ? Qt.rgba(0.95, 0.36, 0.34, pw.host.pomoRunning ? 0.72 : 0.45)
+            ? Qt.alpha(pw.host.pomoColorLight, pw.host.pomoRunning ? 0.72 : 0.45)
             : pw.t.edge
         Behavior on border.color { ColorAnimation { duration: 280; easing.type: Easing.InOutCubic } }
 
@@ -372,8 +375,8 @@ Movable {
             opacity: pw.isPomodoro ? (pw.host.pomoRunning ? 0.36 : 0.24) : 0
             Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
             gradient: Gradient {
-                GradientStop { position: 0.0; color: "#E53935" }
-                GradientStop { position: 0.55; color: Qt.rgba(0.72, 0.11, 0.11, 0.22) }
+                GradientStop { position: 0.0; color: pw.host.pomoColor }
+                GradientStop { position: 0.55; color: Qt.alpha(pw.host.pomoColorDeep, 0.22) }
                 GradientStop { position: 1.0; color: "transparent" }
             }
         }
@@ -618,10 +621,10 @@ Movable {
                         height: 26
                         radius: 13
                         activeFocusOnTab: true
-                        color: pChipArea.pressed ? Qt.rgba(0.90, 0.22, 0.21, 0.28)
-                             : (pChipArea.containsMouse ? Qt.rgba(0.90, 0.22, 0.21, 0.16) : Qt.rgba(1, 1, 1, 0.07))
+                        color: pChipArea.pressed ? Qt.alpha(pw.host.pomoColor, 0.28)
+                             : (pChipArea.containsMouse ? Qt.alpha(pw.host.pomoColor, 0.16) : Qt.rgba(1, 1, 1, 0.07))
                         border.width: (pw.host.pomoRunning || pChipArea.containsMouse || pChip.activeFocus) ? 1 : 0
-                        border.color: pChip.activeFocus ? "#EF5350" : Qt.rgba(0.90, 0.22, 0.21, pw.host.pomoRunning ? 0.55 : 0.35)
+                        border.color: pChip.activeFocus ? pw.host.pomoColorLight : Qt.alpha(pw.host.pomoColor, pw.host.pomoRunning ? 0.55 : 0.35)
                         scale: pChipArea.pressed ? 0.94 : (pChipArea.containsMouse ? 1.04 : 1)
                         Behavior on color { ColorAnimation { duration: 120 } }
                         Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
@@ -635,14 +638,14 @@ Movable {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 13; height: 13
                                 source: Qt.resolvedUrl("../assets/icons/pomodoro.svg")
-                                color: (pw.host.pomoRunning || pChipArea.containsMouse) ? "#EF5350" : pw.t.inkDim
+                                color: (pw.host.pomoRunning || pChipArea.containsMouse) ? pw.host.pomoColorLight : pw.t.inkDim
                                 isMask: true
                             }
                             Text {
                                 visible: pw.host.pomoRunning
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: pw.host.pomoFmt(pw.host.pomoSecondsLeft)
-                                color: "#EF5350"
+                                color: pw.host.pomoColorLight
                                 font.family: pw.t.font
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
@@ -1815,19 +1818,48 @@ Movable {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                Kirigami.Icon {
-                    Layout.preferredWidth: 16; Layout.preferredHeight: 16
-                    source: Qt.resolvedUrl("../assets/icons/pomodoro.svg")
-                    color: "#FFD5D5"
-                    isMask: true
-                }
-                Text {
-                    text: pw.host.pomoPhase === "focus" ? "Pomodoro · Foco"
-                        : (pw.host.pomoPhase === "long" ? "Pausa longa" : "Pausa curta")
-                    color: "#FFFFFF"
-                    font.family: pw.t.font
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
+                // abas de fase (clique troca; com tempo corrido pede um segundo clique)
+                Row {
+                    spacing: 3
+                    Repeater {
+                        model: [{ id: "focus", t: "Foco", tip: "Foco" }, { id: "short", t: "Curta", tip: "Pausa curta" }, { id: "long", t: "Longa", tip: "Pausa longa" }]
+                        Rectangle {
+                            id: phTab
+                            required property var modelData
+                            readonly property bool on: pw.host.pomoPhase === modelData.id
+                            readonly property bool pending: pw.host.pomoSwitchPending === modelData.id
+                            width: phText.implicitWidth + 14
+                            height: 22
+                            radius: 11
+                            color: on ? Qt.rgba(0, 0, 0, 0.30) : (phArea.containsMouse ? Qt.rgba(1, 1, 1, 0.10) : "transparent")
+                            border.width: pending ? 1 : 0
+                            border.color: "#FFFFFF"
+                            Behavior on color { ColorAnimation { duration: 140 } }
+                            Text {
+                                id: phText
+                                anchors.centerIn: parent
+                                text: phTab.modelData.t
+                                color: phTab.on ? "#FFFFFF" : pw.host.pomoSoft
+                                font.family: pw.t.font
+                                font.pixelSize: 12
+                                font.weight: phTab.on ? Font.DemiBold : Font.Medium
+                            }
+                            MouseArea {
+                                id: phArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !pw.host.editMode
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: pw.host.pomoSelectPhase(phTab.modelData.id)
+                            }
+                            Tip {
+                                below: true
+                                show: phArea.containsMouse && !phArea.pressed
+                                text: phTab.modelData.tip
+                                hint: phTab.on ? "Etapa atual" : "Trocar para esta etapa"
+                            }
+                        }
+                    }
                 }
                 // 4 pontinhos de ciclos concluídos
                 Row {
@@ -1866,7 +1898,7 @@ Movable {
                             source: pw.cfg.FocusDoNotDisturb !== false
                                 ? "notifications-disabled-symbolic"
                                 : Qt.resolvedUrl("../assets/icons/focus-target.svg")
-                            color: "#FFD5D5"
+                            color: pw.host.pomoSoft
                             isMask: true
                         }
                         Text {
@@ -1992,7 +2024,7 @@ Movable {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 14; height: 14
                         source: Qt.resolvedUrl("../assets/icons/white-noise.svg")
-                        color: noisePill.on ? "#FFFFFF" : (noiseIconArea.containsMouse ? pw.t.ink : "#FFCDD2")
+                        color: noisePill.on ? "#FFFFFF" : (noiseIconArea.containsMouse ? pw.t.ink : pw.host.pomoSoft)
                         opacity: noisePill.on ? 1 : 0.75
                         isMask: true
                     }
@@ -2018,7 +2050,7 @@ Movable {
                 IconButton {
                     icon: "configure-symbolic"
                     size: 28
-                    accentColor: "#FFCDD2"
+                    accentColor: pw.host.pomoSoft
                     tooltip: "Ajustes do Pomodoro"
                     hint: "Ritmo, tempos, alertas sonoros e Modo Foco"
                     onClicked: pw.host.openPomodoroSettings()
@@ -2026,7 +2058,7 @@ Movable {
                 IconButton {
                     icon: "emblem-music-symbolic"
                     size: 28
-                    accentColor: "#FFCDD2"
+                    accentColor: pw.host.pomoSoft
                     tooltip: "Voltar para a música"
                     hint: "Pausa o foco e restaura o player"
                     onClicked: pw.returnToMusic()
@@ -2072,7 +2104,7 @@ Movable {
                     width: pw.host.pomoProgress > 0 ? Math.max(height, parent.width * pw.host.pomoProgress) : 0
                     height: parent.height
                     radius: parent.radius
-                    color: "#FF6B6B"
+                    color: pw.host.pomoBar
                     Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                     Behavior on color { ColorAnimation { duration: 180 } }
                 }
@@ -2085,7 +2117,7 @@ Movable {
                 IconButton {
                     icon: "view-refresh-symbolic"
                     size: 36
-                    accentColor: "#FFCDD2"
+                    accentColor: pw.host.pomoSoft
                     tooltip: "Reiniciar"
                     hint: "Zera o ciclo atual e restaura a área de trabalho"
                     onClicked: pw.host.pomoReset()
@@ -2095,8 +2127,8 @@ Movable {
                     Layout.preferredWidth: 56; Layout.preferredHeight: 56
                     radius: 28
                     activeFocusOnTab: true
-                    color: pomoPlayArea.pressed ? "#B71C1C"
-                         : (pomoPlayArea.containsMouse ? "#EF5350" : "#E53935")
+                    color: pomoPlayArea.pressed ? pw.host.pomoColorDeep
+                         : (pomoPlayArea.containsMouse ? pw.host.pomoColorLight : pw.host.pomoColor)
                     border.width: pomoPlayBtn.activeFocus ? 2 : 1
                     border.color: pomoPlayBtn.activeFocus ? "#FFFFFF" : Qt.rgba(1, 0.85, 0.85, pw.host.pomoRunning ? 0.45 : 0.28)
                     scale: pomoPlayArea.pressed ? 0.92 : (pomoPlayArea.containsMouse ? 1.06 : 1)
@@ -2128,7 +2160,7 @@ Movable {
                 IconButton {
                     icon: "media-skip-forward"
                     size: 36
-                    accentColor: "#FFCDD2"
+                    accentColor: pw.host.pomoSoft
                     tooltip: "Pular etapa"
                     hint: "Avança para a próxima etapa do ciclo"
                     onClicked: pw.host.pomoSkip()
@@ -2137,7 +2169,7 @@ Movable {
                     icon: Qt.resolvedUrl("../assets/icons/focus-target.svg")
                     size: 36
                     active: pw.host.focusMode
-                    accentColor: "#FFCDD2"
+                    accentColor: pw.host.pomoSoft
                     tooltip: pw.host.focusMode ? "Sair do modo foco" : "Modo foco"
                     hint: "Escurece a tela e silencia notificações"
                     onClicked: pw.host.toggleFocus()
@@ -2736,7 +2768,7 @@ Movable {
         radius: 10
         color: Qt.rgba(0.03, 0.045, 0.08, 0.97)
         border.width: 1
-        border.color: pw.isPomodoro ? Qt.rgba(0.90, 0.22, 0.21, 0.35) : Qt.rgba(1, 1, 1, 0.14)
+        border.color: pw.isPomodoro ? Qt.alpha(pw.host.pomoColor, 0.35) : Qt.rgba(1, 1, 1, 0.14)
         Column {
             id: fTipCol
             anchors.centerIn: parent

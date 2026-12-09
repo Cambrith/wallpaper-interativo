@@ -1431,6 +1431,70 @@ class TestPomodoroDados(unittest.TestCase):
         self.assertEqual(run("resumo")["sessions"], 1)
 
 
+class TestPomodoroNotificacao(unittest.TestCase):
+    """pomodoro.py notificar contra um servidor de notificações falso num barramento privado."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+                                   stdout=subprocess.PIPE, text=True)
+        cls.addr = cls.bus.stdout.readline().strip()
+        cls.tmp = tempfile.TemporaryDirectory()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bus.terminate()
+        cls.bus.wait(timeout=5)
+        cls.tmp.cleanup()
+
+    def run_case(self, mode, args, action="iniciar"):
+        log = Path(self.tmp.name) / f"{mode}-{len(args)}.log"
+        log.unlink(missing_ok=True)
+        env = {**os.environ, "DBUS_SESSION_BUS_ADDRESS": self.addr, "FAKE_MODE": mode, "FAKE_ACTION": action, "FAKE_LOG": str(log)}
+        daemon = subprocess.Popen(["python3", str(Path(__file__).parent / "fake_notifd.py")], env=env,
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(daemon.stdout.readline().strip(), "READY")
+            out = subprocess.run(["python3", "-I", str(CODE_DIR / "pomodoro.py"), "notificar", *args],
+                                 capture_output=True, text=True, env=env, timeout=20)
+            result = json.loads(out.stdout.strip().splitlines()[-1])
+        finally:
+            daemon.terminate()
+            daemon.wait(timeout=5)
+            daemon.stdout.close()
+        entries = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+        return result, entries
+
+    def test_parse_actions(self):
+        self.assertEqual(pomodoro.parse_actions(["iniciar:Iniciar pausa", "pular:Pular", "ruim", ":x", "a:"]),
+                         ["iniciar", "Iniciar pausa", "pular", "Pular"])
+
+    def test_clique_no_botao_devolve_o_id_e_notificacao_fica_persistente(self):
+        res, log = self.run_case("action", ["--titulo", "Foco concluído", "--corpo", "Pausa pronta",
+                                            "--acao", "iniciar:Iniciar pausa", "--acao", "pular:Pular", "--espera", "10"])
+        self.assertEqual(res["acao"], "iniciar")
+        notify = log[0]
+        self.assertEqual((notify["title"], notify["actions"], notify["timeout"]), ("Foco concluído", ["iniciar", "Iniciar pausa", "pular", "Pular"], 0))
+
+    def test_botao_pular(self):
+        res, _ = self.run_case("action", ["--titulo", "t", "--acao", "iniciar:A", "--acao", "pular:B", "--espera", "10"], action="pular")
+        self.assertEqual(res["acao"], "pular")
+
+    def test_fechar_sem_clicar(self):
+        res, _ = self.run_case("closed", ["--titulo", "t", "--acao", "iniciar:A", "--espera", "10"])
+        self.assertEqual(res["acao"], "fechada")
+
+    def test_sem_resposta_expira_e_fecha_a_notificacao(self):
+        res, log = self.run_case("none", ["--titulo", "t", "--acao", "iniciar:A", "--espera", "1"])
+        self.assertEqual(res["acao"], "timeout")
+        self.assertTrue(any(e["m"] == "Close" for e in log))
+
+    def test_sem_acoes_nao_espera_e_usa_timeout(self):
+        res, log = self.run_case("none", ["--titulo", "Lembrete", "--sem-acoes", "--timeout-ms", "6000"])
+        self.assertEqual(res["acao"], "sem_acoes")
+        self.assertEqual((log[0]["actions"], log[0]["timeout"]), ([], 6000))
+
+
 class TestAudioJs(unittest.TestCase):
     def test_audio_js_syntax_and_halt_for_focus(self):
         audio_js = CODE_DIR.parent / "ui" / "audio" / "audio.js"
@@ -1605,6 +1669,32 @@ await new Promise(r => setTimeout(r, 1400));
 if (!nEls.every(e => e.paused)) throw new Error("Ruido deveria parar apos noiseActive=false");
 sandbox.wp.setSettings(Object.assign({}, base, { noiseActive: true, noiseVolume: 0.4 }));
 if (FakeAudio.all.length !== audiosBefore) throw new Error("Nao deve recriar elementos de ruido ao religar");
+// tipos de som de foco: grave troca o arquivo; tique-taque para os arquivos e sintetiza cliques
+sandbox.wp.setSettings(Object.assign({}, base, { noiseActive: true, noiseVolume: 0.4, noiseType: "grave" }));
+if (!nEls.every(e => /ruido-grave\.opus$/.test(e.src))) throw new Error("Esperava ruido-grave.opus no tipo grave");
+if (nEls[0].paused) throw new Error("Ruido grave deveria estar tocando");
+const oscT = globalThis._lastAudioCtx.oscCount;
+sandbox.wp.setSettings(Object.assign({}, base, { noiseActive: true, noiseVolume: 0.4, noiseType: "tique-rapido" }));
+await new Promise(r => setTimeout(r, 1200));
+if (globalThis._lastAudioCtx.oscCount - oscT < 3) throw new Error("Esperava cliques sintetizados no tique-rapido");
+if (!nEls.every(e => e.paused)) throw new Error("Arquivos de ruido devem ficar pausados no tique-taque");
+sandbox.wp.setSettings(Object.assign({}, base, { noiseActive: true, noiseVolume: 0.4, noiseType: "invalido" }));
+if (!nEls.every(e => /ruido-branco\.opus$/.test(e.src))) throw new Error("Tipo invalido deve cair em ruido-branco");
+// alarme repetido 3x e cancelamento
+const oscA = globalThis._lastAudioCtx.oscCount;
+sandbox.wp.command("pomoSound", { kind: "end_break", style: "digital", volume: 0.5, repeat: 3 });
+const perFire = globalThis._lastAudioCtx.oscCount - oscA;
+if (perFire !== 2) throw new Error("Esperava 2 osciladores por toque digital de fim de pausa, veio " + perFire);
+await new Promise(r => setTimeout(r, 1900));
+if (globalThis._lastAudioCtx.oscCount - oscA !== perFire * 2) throw new Error("Esperava o segundo toque apos ~1,7 s");
+sandbox.wp.command("pomoSoundCancel");
+await new Promise(r => setTimeout(r, 1800));
+if (globalThis._lastAudioCtx.oscCount - oscA !== perFire * 2) throw new Error("Cancelar deve impedir o terceiro toque");
+for (const st2 of ["madeira", "passaro"]) {
+  const o0 = globalThis._lastAudioCtx.oscCount;
+  sandbox.wp.command("pomoSound", { kind: "end_focus", style: st2, volume: 0.5 });
+  if (globalThis._lastAudioCtx.oscCount - o0 !== 3) throw new Error("Esperava 3 notas no timbre " + st2);
+}
 sandbox.wp.setSettings(Object.assign({}, base, { noiseActive: false, noiseVolume: 0.4 }));
 await new Promise(r => setTimeout(r, 4200));
 console.log("OK");

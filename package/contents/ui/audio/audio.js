@@ -489,21 +489,34 @@ const commands = {
   },
   // aviso sonoro do Pomodoro (início, fim de foco e fim de pausa)
   pomoSound(arg) {
-    if (typeof arg === "string") {
-      playPomoCue(arg);
-      return;
+    const opts = typeof arg === "string" ? { kind: arg } : (arg || {});
+    cancelPomoRepeats();
+    const times = Math.max(1, Math.min(3, Math.round(Number(opts.repeat) || 1)));
+    for (let i = 0; i < times; i++) {
+      const fire = () => playPomoCue(opts.kind || "end_focus", opts.style, opts.volume);
+      if (i === 0) fire();
+      else pomoRepeats.push(setTimeout(fire, i * POMO_REPEAT_GAP));
     }
-    const opts = arg || {};
-    playPomoCue(opts.kind || "end_focus", opts.style, opts.volume);
+  },
+  pomoSoundCancel() {
+    cancelPomoRepeats();
   },
   chime(arg) {
     commands.pomoSound(arg || { kind: "end_focus" });
   },
 };
 
+// o alarme de fim pode repetir (1 a 3 vezes); clicar em Iniciar, Pausar ou Pular cancela o que falta
+const POMO_REPEAT_GAP = 1700;
+let pomoRepeats = [];
+function cancelPomoRepeats() {
+  for (const t of pomoRepeats) clearTimeout(t);
+  pomoRepeats = [];
+}
+
 function playPomoCue(kind, styleOverride, volOverride) {
   if (!ensureGraph()) return;
-  const styles = ["sino", "cristal", "marimba"];
+  const styles = ["sino", "cristal", "marimba", "digital", "madeira", "passaro"];
   const style = styles.includes(styleOverride)
     ? styleOverride
     : (styles.includes(state.settings.pomoSoundStyle) ? state.settings.pomoSoundStyle : "sino");
@@ -533,6 +546,42 @@ function playPomoCue(kind, styleOverride, volOverride) {
               { freq: 739.99, delay: 0.14, dur: 0.55, gain: 0.85 },
               { freq: 880.00, delay: 0.28, dur: 0.75, gain: 0.90 },
               { freq: 1174.66, delay: 0.44, dur: 1.15, gain: 1.0 },
+            ];
+    } else if (style === "digital") {
+      type = "square";
+      attack = 0.004;
+      notes = isStart
+        ? [{ freq: 880.00, delay: 0.0, dur: 0.08, gain: 0.5 }, { freq: 1174.66, delay: 0.10, dur: 0.10, gain: 0.55 }]
+        : isBreakEnd
+          ? [{ freq: 987.77, delay: 0.0, dur: 0.10, gain: 0.5 }, { freq: 1318.51, delay: 0.14, dur: 0.16, gain: 0.55 }]
+          : [
+              { freq: 880.00, delay: 0.0, dur: 0.12, gain: 0.5 },
+              { freq: 880.00, delay: 0.20, dur: 0.12, gain: 0.5 },
+              { freq: 1174.66, delay: 0.40, dur: 0.24, gain: 0.55 },
+            ];
+    } else if (style === "madeira") {
+      type = "triangle";
+      attack = 0.003;
+      notes = isStart
+        ? [{ freq: 1100, to: 650, delay: 0.0, dur: 0.09, gain: 0.95 }, { freq: 1300, to: 760, delay: 0.12, dur: 0.10, gain: 1.0 }]
+        : isBreakEnd
+          ? [{ freq: 900, to: 540, delay: 0.0, dur: 0.10, gain: 0.95 }, { freq: 1200, to: 700, delay: 0.16, dur: 0.12, gain: 1.0 }]
+          : [
+              { freq: 1000, to: 600, delay: 0.0, dur: 0.10, gain: 0.95 },
+              { freq: 1000, to: 600, delay: 0.22, dur: 0.10, gain: 0.95 },
+              { freq: 1250, to: 750, delay: 0.44, dur: 0.14, gain: 1.0 },
+            ];
+    } else if (style === "passaro") {
+      type = "sine";
+      attack = 0.01;
+      notes = isStart
+        ? [{ freq: 1600, to: 2500, delay: 0.0, dur: 0.12, gain: 0.8 }, { freq: 1900, to: 2900, delay: 0.14, dur: 0.14, gain: 0.9 }]
+        : isBreakEnd
+          ? [{ freq: 2200, to: 1500, delay: 0.0, dur: 0.14, gain: 0.8 }, { freq: 2600, to: 1700, delay: 0.18, dur: 0.18, gain: 0.9 }]
+          : [
+              { freq: 1500, to: 2400, delay: 0.0, dur: 0.14, gain: 0.8 },
+              { freq: 1800, to: 2800, delay: 0.20, dur: 0.14, gain: 0.85 },
+              { freq: 2100, to: 3200, delay: 0.40, dur: 0.22, gain: 0.9 },
             ];
     } else if (style === "marimba") {
       type = "sine";
@@ -571,6 +620,7 @@ function playPomoCue(kind, styleOverride, volOverride) {
       const gNode = ctx.createGain();
       osc.type = type;
       osc.frequency.setValueAtTime(n.freq, startAt);
+      if (n.to) osc.frequency.exponentialRampToValueAtTime(n.to, startAt + n.dur * 0.9);
       gNode.gain.setValueAtTime(0.0001, startAt);
       gNode.gain.exponentialRampToValueAtTime(peak, startAt + attack);
       gNode.gain.exponentialRampToValueAtTime(0.0001, startAt + n.dur);
@@ -615,11 +665,18 @@ function playPomoCue(kind, styleOverride, volOverride) {
 // Toca só durante o foco, em loop contínuo: dois elementos se revezam com crossfade de potência
 // constante perto do fim do arquivo, então não há corte nem estalo, seja o foco de 25 ou 90 min.
 // Vai direto para a saída (fora do master/analisador): não mexe no volume da música nem no visualizador.
-const NOISE_SRC = "../../assets/sons/ruido-branco.opus";
+// tipos: "ruido" (arquivo, padrão), "grave" (arquivo mais escuro), "tique-lento" e "tique-rapido" (sintetizados)
+const NOISE_FILES = { ruido: "../../assets/sons/ruido-branco.opus", grave: "../../assets/sons/ruido-grave.opus" };
+const NOISE_TICKS = { "tique-lento": 1000, "tique-rapido": 500 };
+function noiseType() {
+  const t = String(state.settings.noiseType || "ruido");
+  return (t in NOISE_FILES || t in NOISE_TICKS) ? t : "ruido";
+}
 const NOISE_XFADE = 4;      // segundos de sobreposição na emenda
 const NOISE_FADE_IN = 2.5;
 const NOISE_FADE_OUT = 1.2;
-const noise = { els: [], gains: [], out: null, cur: 0, on: false, swapping: false, timer: null, stopTimer: null };
+const noise = { els: [], gains: [], out: null, cur: 0, on: false, swapping: false, timer: null, stopTimer: null,
+               type: "", tickTimer: null, tickHi: false };
 
 function noiseGraph() {
   if (noise.out) return true;
@@ -630,7 +687,6 @@ function noiseGraph() {
   for (let i = 0; i < 2; i++) {
     const el = new Audio();
     el.preload = "auto";
-    el.src = NOISE_SRC;
     const g = ctx.createGain();
     g.gain.value = i === 0 ? 1 : 0;
     ctx.createMediaElementSource(el).connect(g);
@@ -644,6 +700,56 @@ function noiseLevel() {
   const v = Number(state.settings.noiseVolume);
   // curva perceptiva: 40% na barra ≈ fundo discreto
   return Math.pow(Math.max(0, Math.min(1, isFinite(v) ? v : 0.4)), 1.6);
+}
+// troca a fonte do ruído (arquivo ou tique-taque) sem mexer no resto do motor
+function noiseApplyType(type) {
+  noise.type = type;
+  tickStop();
+  for (const el of noise.els) el.pause();
+  noise.swapping = false;
+  noise.cur = 0;
+  if (type in NOISE_FILES) {
+    for (const el of noise.els) {
+      el.src = NOISE_FILES[type];
+      el.load();
+    }
+  }
+  const t = ctx.currentTime;
+  noise.gains[0].gain.cancelScheduledValues(t);
+  noise.gains[1].gain.cancelScheduledValues(t);
+  noise.gains[0].gain.setValueAtTime(1, t);
+  noise.gains[1].gain.setValueAtTime(0, t);
+}
+function tickOnce() {
+  if (!noise.out) return;
+  const t = ctx.currentTime + 0.01;
+  noise.tickHi = !noise.tickHi;
+  const osc = ctx.createOscillator();
+  const g2 = ctx.createGain();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(noise.tickHi ? 1400 : 1000, t);
+  g2.gain.setValueAtTime(0.0001, t);
+  g2.gain.exponentialRampToValueAtTime(0.9, t + 0.002);
+  g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+  osc.connect(g2);
+  g2.connect(noise.out);
+  osc.onended = () => { try { osc.disconnect(); g2.disconnect(); } catch (e) {} };
+  osc.start(t);
+  osc.stop(t + 0.07);
+}
+function tickStart() {
+  if (noise.tickTimer) return;
+  tickOnce();
+  noise.tickTimer = setInterval(tickOnce, NOISE_TICKS[noise.type] || 1000);
+}
+function tickStop() {
+  if (noise.tickTimer) { clearInterval(noise.tickTimer); noise.tickTimer = null; }
+}
+// liga a fonte do tipo atual (o volume e os fades ficam em noise.out)
+function noiseBegin() {
+  if (noise.type in NOISE_TICKS) { tickStart(); return; }
+  const el = noise.els[noise.cur];
+  if (el.paused) { const p = el.play(); if (p && typeof p.catch === "function") p.catch(() => {}); }
 }
 function noiseSwap() {
   const a = noise.cur, b = 1 - a;
@@ -674,7 +780,7 @@ function noiseSwap() {
   }, NOISE_XFADE * 1000 + 80);
 }
 function noiseWatch() {
-  if (!noise.on || noise.swapping) return;
+  if (!noise.on || noise.swapping || noise.type in NOISE_TICKS) return;
   const el = noise.els[noise.cur];
   if (isFinite(el.duration) && el.duration > NOISE_XFADE * 2 && el.duration - el.currentTime <= NOISE_XFADE + 0.3) noiseSwap();
   else if (el.paused) { const p = el.play(); if (p && typeof p.catch === "function") p.catch(() => {}); }
@@ -683,7 +789,7 @@ function noiseStart() {
   if (!noiseGraph()) return;
   if (noise.stopTimer) { clearTimeout(noise.stopTimer); noise.stopTimer = null; }
   noise.on = true;
-  const el = noise.els[noise.cur];
+  if (noise.type !== noiseType()) noiseApplyType(noiseType());
   const t = ctx.currentTime;
   noise.gains[noise.cur].gain.cancelScheduledValues(t);
   noise.gains[noise.cur].gain.setValueAtTime(1, t);
@@ -691,7 +797,7 @@ function noiseStart() {
     noise.gains[1 - noise.cur].gain.cancelScheduledValues(t);
     noise.gains[1 - noise.cur].gain.setValueAtTime(0, t);
   }
-  if (el.paused) { const p = el.play(); if (p && typeof p.catch === "function") p.catch(() => {}); }
+  noiseBegin();
   ramp(noise.out.gain, noiseLevel(), NOISE_FADE_IN);
   if (!noise.timer) noise.timer = setInterval(noiseWatch, 250);
 }
@@ -705,6 +811,7 @@ function noiseStop() {
     noise.stopTimer = null;
     if (noise.on) return;
     for (const el of noise.els) el.pause();
+    tickStop();
     noise.swapping = false;
   }, NOISE_FADE_OUT * 1000 + 80);
 }
@@ -712,7 +819,10 @@ function noiseStop() {
 function syncNoise() {
   if (state.settings.noiseActive) {
     if (!noise.on) noiseStart();
-    else if (noise.out) ramp(noise.out.gain, noiseLevel(), 0.15);
+    else if (noise.out) {
+      if (noise.type !== noiseType()) { noiseApplyType(noiseType()); noiseBegin(); }
+      ramp(noise.out.gain, noiseLevel(), 0.15);
+    }
   } else {
     noiseStop();
   }

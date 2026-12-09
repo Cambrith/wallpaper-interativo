@@ -13,7 +13,10 @@ Forma do espectro (nível por banda de oitava, como nos sistemas de mascaramento
 - abaixo de 200 Hz: nível plano por oitava (corpo grave sem ronco) e passa-altas suave em 35 Hz;
 - acima de 10 kHz: queda extra, para não haver chiado.
 
-Uso: python3 tools/gerar_ruido.py [saida.opus]   (precisa de numpy e ffmpeg; não roda no pacote)
+Perfil "grave" (ruido-grave.opus): mesma síntese, mas cai 12 dB por oitava acima de 150 Hz (tipo ruído marrom),
+mais escuro e encorpado, bom para quem acha o ruído padrão claro demais.
+
+Uso: python3 tools/gerar_ruido.py [saida.opus] [--perfil padrao|grave]   (precisa de numpy e ffmpeg; não roda no pacote)
 """
 import subprocess
 import sys
@@ -28,11 +31,16 @@ TARGET_LUFS = -20.0
 SEED = 20261208
 
 
+PROFILES = {"padrao": (200.0, 6.0), "grave": (150.0, 12.0)}   # (joelho Hz, queda dB/oitava)
+PROFILE = "padrao"
+
+
 def band_db(f):
     """Nível por oitava (dB) relativo a 1 kHz."""
+    knee, slope = PROFILES[PROFILE]
     f = np.maximum(f, 1.0)
-    oct_from_200 = np.log2(f / 200.0)
-    db = np.where(f >= 200.0, -6.0 * oct_from_200, 0.0)
+    oct_from_knee = np.log2(f / knee)
+    db = np.where(f >= knee, -slope * oct_from_knee, 0.0)
     db += np.where(f > 10000.0, -6.0 * np.log2(f / 10000.0), 0.0)
     hp = (f / 35.0) ** 4 / (1.0 + (f / 35.0) ** 4)  # passa-altas de 2ª ordem (potência)
     return db + 10.0 * np.log10(np.maximum(hp, 1e-12))
@@ -57,7 +65,14 @@ def lufs(path):
 
 
 def main():
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "package/contents/assets/sons/ruido-branco.opus"
+    global PROFILE
+    argv = sys.argv[1:]
+    if "--perfil" in argv:
+        i = argv.index("--perfil")
+        PROFILE = argv[i + 1]
+        del argv[i:i + 2]
+    default = "ruido-grave.opus" if PROFILE == "grave" else "ruido-branco.opus"
+    out = Path(argv[0]) if argv else Path(__file__).resolve().parent.parent / "package/contents/assets/sons" / default
     rng = np.random.default_rng(SEED)
     n = SR * SECONDS
     stereo = np.stack([synth_channel(rng, n), synth_channel(rng, n)], axis=1) * 0.1

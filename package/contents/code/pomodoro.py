@@ -10,6 +10,7 @@ Comandos (cada um imprime JSON de uma linha):
   estado --ler | --gravar <json>
   registrar <json>                     {start, end, minutes, kind, planned?, preset?}
   resumo [--semana-inicia seg|dom] [--sem-parciais]
+  notificar --titulo T --corpo C [--acao id:Texto]... [--sem-acoes] [--timeout-ms N] [--espera S]
 """
 import argparse
 import fcntl
@@ -20,6 +21,10 @@ import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+DESKTOP_ENTRY = "cambrith.wallpaper.interativo"
+NOTIF_BUS = "org.freedesktop.Notifications"
+NOTIF_PATH = "/org/freedesktop/Notifications"
+NOTIF_IFACE = "org.freedesktop.Notifications"
 PHASES = ("focus", "short", "long")
 KINDS = ("completo", "parcial", "manual", "importado")
 
@@ -214,6 +219,73 @@ def resumo(directory=None, week_start="seg", include_partial=True, now=None):
     }
 
 
+# ---------- notificações do Plasma (D-Bus) ----------
+
+def parse_actions(items):
+    """['iniciar:Iniciar pausa', 'pular:Pular'] -> ['iniciar', 'Iniciar pausa', 'pular', 'Pular']"""
+    flat = []
+    for item in items or []:
+        key, sep, label = str(item).partition(":")
+        if key and sep and label:
+            flat += [key, label]
+    return flat
+
+
+def notificar(titulo, corpo, acoes=None, timeout_ms=-1, espera=300):
+    """Envia a notificação e, se houver botões, espera o clique (ou o fechamento) por até `espera` s.
+
+    Devolve {"ok", "id", "acao"}; acao é o id do botão, "fechada", "timeout" ou "sem_acoes".
+    Os sinais são assinados antes do Notify para nunca perder um clique imediato.
+    """
+    from gi.repository import Gio, GLib
+
+    flat = parse_actions(acoes)
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    result = {"acao": None}
+    loop = GLib.MainLoop()
+    state = {"id": None}
+
+    def on_signal(_conn, _sender, _path, _iface, signal, params, *_rest):
+        nid, value = params.unpack()
+        if nid != state["id"]:
+            return
+        if signal == "ActionInvoked":
+            result["acao"] = value
+            loop.quit()
+        elif signal == "NotificationClosed" and result["acao"] is None:
+            result["acao"] = "fechada"
+            loop.quit()
+
+    sub = None
+    if flat:
+        sub = bus.signal_subscribe(None, NOTIF_IFACE, None, NOTIF_PATH, None, Gio.DBusSignalFlags.NONE, on_signal)
+    hints = {"urgency": GLib.Variant("y", 1), "desktop-entry": GLib.Variant("s", DESKTOP_ENTRY)}
+    params = GLib.Variant("(susssasa{sv}i)", ("Pomodoro", 0, "appointment-soon", titulo, corpo, flat, hints,
+                                               0 if flat else int(timeout_ms)))
+    reply = bus.call_sync(NOTIF_BUS, NOTIF_PATH, NOTIF_IFACE, "Notify", params, GLib.VariantType("(u)"),
+                          Gio.DBusCallFlags.NONE, 5000, None)
+    state["id"] = reply.unpack()[0]
+    if not flat:
+        return {"ok": True, "id": state["id"], "acao": "sem_acoes"}
+
+    def on_timeout():
+        result["acao"] = result["acao"] or "timeout"
+        loop.quit()
+        return False
+
+    GLib.timeout_add_seconds(max(1, int(espera)), on_timeout)
+    loop.run()
+    if result["acao"] == "timeout":
+        try:
+            bus.call_sync(NOTIF_BUS, NOTIF_PATH, NOTIF_IFACE, "CloseNotification", GLib.Variant("(u)", (state["id"],)),
+                          None, Gio.DBusCallFlags.NONE, 2000, None)
+        except GLib.Error:
+            pass
+    if sub is not None:
+        bus.signal_unsubscribe(sub)
+    return {"ok": True, "id": state["id"], "acao": result["acao"]}
+
+
 # ---------- CLI ----------
 
 def main(argv=None):
@@ -228,6 +300,13 @@ def main(argv=None):
     p_res = sub.add_parser("resumo")
     p_res.add_argument("--semana-inicia", choices=("seg", "dom"), default="seg")
     p_res.add_argument("--sem-parciais", action="store_true")
+    p_not = sub.add_parser("notificar")
+    p_not.add_argument("--titulo", required=True)
+    p_not.add_argument("--corpo", default="")
+    p_not.add_argument("--acao", action="append", default=[])
+    p_not.add_argument("--sem-acoes", action="store_true")
+    p_not.add_argument("--timeout-ms", type=int, default=6000)
+    p_not.add_argument("--espera", type=int, default=300)
     args = parser.parse_args(argv)
 
     try:
@@ -240,9 +319,11 @@ def main(argv=None):
         elif args.cmd == "registrar":
             rec = append_record(json.loads(args.json))
             out = {"ok": rec is not None, "registro": rec}
+        elif args.cmd == "notificar":
+            out = notificar(args.titulo, args.corpo, None if args.sem_acoes else args.acao, args.timeout_ms, args.espera)
         else:
             out = {"ok": True, **resumo(week_start=args.semana_inicia, include_partial=not args.sem_parciais)}
-    except (OSError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001 - o QML só precisa de um JSON de erro, nunca de um traceback
         out = {"ok": False, "error": str(exc)}
     print(json.dumps(out, ensure_ascii=False))
     return 0 if out.get("ok") else 1

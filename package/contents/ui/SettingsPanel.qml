@@ -559,7 +559,7 @@ Rectangle {
                                 desc: "Escolha a sonoridade dos avisos de início e fim"
                                 enabledIf: !!panel.cfg.PomodoroSoundStart || !!panel.cfg.PomodoroSoundEnd
                                 Segmented {
-                                    options: [{ v: "sino", t: "Sino" }, { v: "cristal", t: "Cristal" }, { v: "marimba", t: "Marimba" }]
+                                    options: [{ v: "sino", t: "Sino" }, { v: "cristal", t: "Cristal" }, { v: "marimba", t: "Marimba" }, { v: "digital", t: "Digital" }, { v: "madeira", t: "Madeira" }, { v: "passaro", t: "Pássaro" }]
                                     value: panel.cfg.PomodoroSoundStyle || "sino"
                                     onPicked: v => panel.set("PomodoroSoundStyle", v)
                                 }
@@ -567,9 +567,19 @@ Rectangle {
                             SliderRow {
                                 label: "Volume dos alertas"
                                 key: "PomodoroSoundVolume"
-                                from: 10; to: 100; step: 5; integer: true
+                                from: 5; to: 100; step: 5; integer: true
                                 fmt: v => Math.round(v) + "%"
                                 enabledIf: !!panel.cfg.PomodoroSoundStart || !!panel.cfg.PomodoroSoundEnd
+                            }
+                            Row2 {
+                                label: "Repetir o alarme de fim"
+                                desc: "Toca de novo se você não estiver por perto; Iniciar, Pausar ou Pular interrompe"
+                                enabledIf: !!panel.cfg.PomodoroSoundEnd
+                                Segmented {
+                                    options: [{ v: 1, t: "1×" }, { v: 2, t: "2×" }, { v: 3, t: "3×" }]
+                                    value: Math.max(1, Math.min(3, Number(panel.cfg.PomodoroSoundRepeat) || 1))
+                                    onPicked: v => panel.set("PomodoroSoundRepeat", v)
+                                }
                             }
                             Row2 {
                                 label: "Testar sons"
@@ -580,13 +590,60 @@ Rectangle {
                         }
                         Group {
                             title: "Som de fundo"
-                            ToggleRow { label: "Ruído branco durante o foco"; desc: "Som contínuo e suave para concentração; para nas pausas"; key: "PomodoroWhiteNoise" }
+                            ToggleRow { label: "Som de fundo durante o foco"; desc: "Som contínuo e suave para concentração; para nas pausas"; key: "PomodoroWhiteNoise" }
+                            Row2 {
+                                label: "Tipo de som"
+                                enabledIf: !!panel.cfg.PomodoroWhiteNoise
+                                Segmented {
+                                    options: [{ v: "ruido", t: "Ruído" }, { v: "grave", t: "Grave" }, { v: "tique-lento", t: "Tique lento" }, { v: "tique-rapido", t: "Tique rápido" }]
+                                    value: panel.cfg.PomodoroNoiseType || "ruido"
+                                    onPicked: v => panel.set("PomodoroNoiseType", v)
+                                }
+                            }
                             SliderRow {
                                 label: "Volume do ruído"
                                 key: "PomodoroNoiseVolume"
                                 from: 5; to: 100; step: 5; integer: true
                                 fmt: v => Math.round(v) + "%"
                                 enabledIf: !!panel.cfg.PomodoroWhiteNoise
+                            }
+                        }
+                        Group {
+                            title: "Aparência e avisos"
+                            Row2 {
+                                label: "Cores das etapas"
+                                desc: "Foco, pausa curta e pausa longa mudam de cor"
+                                Segmented {
+                                    options: [{ v: "padrao", t: "Padrão" }, { v: "suave", t: "Suave" }, { v: "neon", t: "Vivo" }]
+                                    value: (panel.cfg.PomodoroColorFocus || "#E53935").toUpperCase() === "#E8678A" ? "suave"
+                                         : ((panel.cfg.PomodoroColorFocus || "").toUpperCase() === "#FF3D57" ? "neon" : "padrao")
+                                    onPicked: v => {
+                                        const m = { padrao: ["#E53935", "#2A9D8F", "#E07B2E"], suave: ["#E8678A", "#5B9BD5", "#9B7EDE"], neon: ["#FF3D57", "#00C2A8", "#FF9F1C"] }[v];
+                                        panel.set("PomodoroColorFocus", m[0]);
+                                        panel.set("PomodoroColorShort", m[1]);
+                                        panel.set("PomodoroColorLong", m[2]);
+                                    }
+                                }
+                            }
+                            ToggleRow { label: "Mostrar horário de término"; desc: "“Termina às 14:50” enquanto o timer roda"; key: "PomodoroShowEnd" }
+                            ToggleRow { label: "Notificação ao fim de cada etapa"; desc: "Aviso do Plasma com botões Iniciar e Pular"; key: "PomodoroNotify" }
+                            Row2 {
+                                label: "Lembrete durante o foco"
+                                desc: "Aviso discreto, sem botões"
+                                Segmented {
+                                    options: [{ v: "off", t: "Desligado" }, { v: "every", t: "A cada N min" }, { v: "last", t: "Últimos N min" }]
+                                    value: panel.cfg.PomodoroReminderMode || "off"
+                                    onPicked: v => panel.set("PomodoroReminderMode", v)
+                                }
+                            }
+                            Row2 {
+                                label: "Minutos do lembrete"
+                                enabledIf: (panel.cfg.PomodoroReminderMode || "off") !== "off"
+                                Segmented {
+                                    options: [{ v: 1, t: "1" }, { v: 3, t: "3" }, { v: 5, t: "5" }, { v: 10, t: "10" }, { v: 15, t: "15" }]
+                                    value: Number(panel.cfg.PomodoroReminderMin) || 5
+                                    onPicked: v => panel.set("PomodoroReminderMin", v)
+                                }
                             }
                         }
                         Group {
