@@ -28,6 +28,7 @@ Item {
             claude: ["claude"],
             nod: ["io.n8n.nod", "nod"],
             minerva: ["minerva", "auren"],
+            minerva_dev: ["minerva", "auren"],
             codex: ["chatgpt"],
             copilot: ["copilot"],
             deepseek: ["deepseek"],

@@ -92,7 +92,10 @@ AGY_TOOL_MAP = {
     "notify_user": ("wait", "Aguardando você"),
 }
 
-FOCUSABLE_AGENTS = {"antigravity", "claude", "nod", "minerva", "codex", "copilot", "deepseek", "cursor"}
+FOCUSABLE_AGENTS = {"antigravity", "claude", "nod", "minerva", "minerva_dev", "codex", "copilot", "deepseek", "cursor"}
+# proxy local do free-claude-code (fcc-server), por onde a Minerva roda o Claude Code
+MINERVA_PROXY_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):8082/?$")
+FCC_CLIS = ("fcc-claude", "fcc-codex", "fcc-dsh", "fcc-opencode", "fcc-aider", "fcc-cline", "fcc-grok", "fcc-hermes", "fcc-muse", "fcc-pi", "fcc-agy")
 SCRATCH_DIR_RE = re.compile(r"(?:claude[-_/]scratch|scratch[-_]\d{4}[-_]\d{2}[-_]\d{2}[-_])", re.IGNORECASE)
 
 
@@ -115,6 +118,21 @@ def _tail_lines(path, max_bytes=32768):
     except OSError:
         return [], st.st_mtime
     return raw.decode("utf-8", errors="ignore").splitlines(), st.st_mtime
+
+
+def _is_minerva_env(proc_dir):
+    try:
+        env = (proc_dir / "environ").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    for kv in env:
+        if kv.startswith(b"COMPUTER_USE_LINUX_AGENT_NAME=") and kv.split(b"=", 1)[1].strip().lower() == b"minerva":
+            return True
+        if kv.startswith(b"ANTHROPIC_BASE_URL="):
+            url = kv.split(b"=", 1)[1].decode("utf-8", errors="ignore")
+            if MINERVA_PROXY_RE.match(url):
+                return True
+    return False
 
 
 def _read_proc_list():
@@ -157,8 +175,13 @@ def _read_proc_list():
                 cwd = os.readlink(p / "cwd")
             except OSError:
                 cwd = ""
+            extra = {}
+            if Path(argv[0]).name == "claude" or comm == "claude":
+                # o Claude Code que a Minerva roda vai pelo proxy local do free-claude-code e se apresenta como Minerva
+                extra["minerva_env"] = _is_minerva_env(p)
             procs.append(
                 {
+                    **extra,
                     "pid": pid,
                     "ppid": ppid,
                     "comm": comm,
@@ -1184,6 +1207,52 @@ CODEX_IGNORED_SUBCMDS = {
 CODEX_SUBCMDS = CODEX_IGNORED_SUBCMDS | {"exec", "e", "resume", "fork", "review"}
 
 
+def _minerva_voice_snapshot(sock_path, timeout=0.25):
+    """Primeira linha que o daemon do Modo Voz manda ao conectar: {"t": "snapshot", "state": ..., "detail": ...}."""
+    if not sock_path:
+        return {}
+    import socket
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sk:
+            sk.settimeout(timeout)
+            sk.connect(str(sock_path))
+            buf = b""
+            while b"\n" not in buf and len(buf) < 262144:
+                chunk = sk.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+        d = json.loads(buf.split(b"\n", 1)[0].decode("utf-8", errors="ignore"))
+        return d if isinstance(d, dict) and d.get("t") == "snapshot" else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _minerva_owner(proc, by_pid, max_depth=12):
+    """Quem lançou este Claude Code: ("dev", pid do pai Minerva) para o Minerva Dev (app ou terminal),
+    ("voice", pid) para o Modo Voz, ou ("", 0) quando é o Claude do próprio usuário."""
+    seen = set()
+    q = by_pid.get(proc.get("ppid"))
+    depth = 0
+    while q and depth < max_depth and q["pid"] not in seen:
+        seen.add(q["pid"])
+        cl = q.get("cmdline") or ""
+        a0 = Path(q["argv"][0]).name if q.get("argv") else q.get("comm", "")
+        if "-m minerva_dev" in cl or a0 in FCC_CLIS or a0 == "minerva_dev":
+            return "dev", q["pid"]
+        # o app da Minerva (Open WebUI / auren_app) só abre o Claude Code no modo Dev
+        if "open_webui.main:app" in cl or any(x.endswith("auren_app.py") for x in (q.get("argv") or [])[1:]):
+            return "dev", q["pid"]
+        if "-m minerva_voice" in cl or "jarvis serve" in cl:
+            return "voice", q["pid"]
+        q = by_pid.get(q.get("ppid"))
+        depth += 1
+    if proc.get("minerva_env"):
+        return "dev", 0
+    return "", 0
+
+
 def _codex_subcmd(argv):
     for a in (argv or [])[1:]:
         if a in CODEX_SUBCMDS:
@@ -1579,8 +1648,11 @@ def collect_agents(
     dsh_dir=None,
     cpu_cache_path=CPU_CACHE,
     now=None,
+    voice_socket=None,
 ):
     now = time.time() if now is None else float(now)
+    if voice_socket is None:
+        voice_socket = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "minerva" / "voice.sock"
     claude_dir = Path(claude_dir) if claude_dir else Path.home() / ".claude"
     agy_dir = Path(agy_dir) if agy_dir else Path.home() / ".gemini" / "antigravity"
     codex_dir = Path(codex_dir) if codex_dir else Path.home() / ".codex"
@@ -1721,12 +1793,19 @@ def collect_agents(
         elif p["comm"] == "claude-desktop" or "claude-desktop" in argv0:
             claude_desktop_proc = p
 
+    by_pid = {q["pid"]: q for q in clean}
+    minerva_dev_hosts = set()  # pais (minerva_dev, fcc-*, app) que já têm um Claude Code com sessão própria
     if claude_clis:
         claude_reg = _claude_registry(claude_dir)
         claimed_sids = set()
         # processos com sessão conhecida primeiro: assim o fallback por pasta nunca "rouba" a sessão de outro
         ordered = sorted(claude_clis, key=lambda q: 0 if _claude_registry_entry(claude_reg, q) else 1)
         for p in ordered:
+            owner, host_pid = _minerva_owner(p, by_pid)
+            if owner == "voice":
+                continue  # o Modo Voz é mostrado pelo estado real do daemon de voz (seção 5)
+            if owner == "dev" and host_pid:
+                minerva_dev_hosts.add(host_pid)
             cl = p["cmdline"]
             reg = _claude_registry_entry(claude_reg, p)
             m_res = re.search(r"--resume[= ]([0-9a-fA-F-]{36})", cl)
@@ -1777,23 +1856,24 @@ def collect_agents(
             elif _is_scratch_workspace(proj_path):
                 proj_name = "Desktop"
                 cwd_full = ""
-            k = f"claude:{sid or p['pid']}"
+            is_mdev = owner == "dev"
+            k = f"{'minerva_dev' if is_mdev else 'claude'}:{sid or p['pid']}"
             entry = _build_entry(
-                agent_id="claude",
+                agent_id="minerva_dev" if is_mdev else "claude",
                 key=k,
-                name="Claude",
-                mascot="claude",
+                name="Minerva Dev" if is_mdev else "Claude",
+                mascot="minerva_dev" if is_mdev else "claude",
                 state=state,
                 project=proj_name,
                 task=task,
                 focus=focus,
                 title=title,
                 meta=meta,
-                resume_cmd=f"claude --resume {sid}" if sid else "",
+                resume_cmd=f"claude --resume {sid}" if sid and not is_mdev else "",
                 cwd=cwd_full,
                 subagents=subs,
                 uptime_min=p.get("uptime_min", 0),
-                priority=1,
+                priority=4 if is_mdev else 1,
                 steps_done=steps_done,
                 steps_total=steps_total,
                 steps=steps,
@@ -1928,13 +2008,12 @@ def collect_agents(
                 ),
             )
 
-    # 4) Minerva Dev + Free Claude Code CLIs ativos
-    fcc_clis = ("fcc-claude", "fcc-codex", "fcc-dsh", "fcc-opencode", "fcc-aider", "fcc-cline", "fcc-grok", "fcc-hermes", "fcc-muse", "fcc-pi", "fcc-agy")
+    # 4) Minerva Dev + Free Claude Code CLIs ativos (os que já têm um Claude Code filho viraram sessão precisa na seção 1)
     mdev_procs = [
         p
         for p in clean
-        if "-m minerva_dev" in p["cmdline"]
-        or (p.get("argv") and Path(p["argv"][0]).name in fcc_clis)
+        if p["pid"] not in minerva_dev_hosts
+        and ("-m minerva_dev" in p["cmdline"] or (p.get("argv") and Path(p["argv"][0]).name in FCC_CLIS))
     ]
     for p in mdev_procs:
         cpu_on = is_cpu_active(p, 2.0)
@@ -1960,7 +2039,7 @@ def collect_agents(
             ),
         )
 
-    # 5) Minerva comum
+    # 5) Minerva (chat no app e Modo Voz) — o Minerva Dev já saiu nas seções 1 e 4
     def _is_auren_ui_proc(proc):
         argv = proc.get("argv") or []
         if not argv:
@@ -1970,33 +2049,65 @@ def collect_agents(
             return False
         return any(a == "auren_app.py" or a.endswith("/auren_app.py") for a in argv[1:])
 
+    mdev_busy = any(e["id"] == "minerva_dev" and e["state"] not in ("idle", "wait") for e in entries.values())
     minerva_ui = next((p for p in clean if _is_auren_ui_proc(p)), None)
-    minerva_srv = next((p for p in clean if "jarvis serve" in p["cmdline"] or "open_webui.main:app" in p["cmdline"]), None)
-    srv_active = (
-        minerva_srv is not None
-        and minerva_srv.get("uptime_min", 0) >= 2
-        and is_sustained_cpu(f"minerva_srv:{minerva_srv['pid']}", cpu_pct(minerva_srv), threshold_pct=25.0, min_streak=2, burst_pct=45.0)
+    webui = next((p for p in clean if "open_webui.main:app" in p["cmdline"]), None)
+    # o servidor (auren-backend) sobe com o sistema: sozinho, só aparece respondendo com CPU alta e sustentada
+    webui_active = (
+        webui is not None
+        and not mdev_busy
+        and webui.get("uptime_min", 0) >= 2
+        and is_sustained_cpu(f"minerva_srv:{webui['pid']}", cpu_pct(webui), threshold_pct=25.0, min_streak=2, burst_pct=45.0)
     )
-    if minerva_ui or srv_active:
-        target = minerva_ui or minerva_srv
-        cpu_on = is_sustained_cpu(f"minerva:{target['pid']}", cpu_pct(target), threshold_pct=5.0, min_streak=2, burst_pct=20.0)
-        st = "think" if cpu_on else "idle"
-        task = "Respondendo" if cpu_on else "Aberta · pronta"
-        put_agent(
-            "minerva",
-            _build_entry(
-                agent_id="minerva",
-                key="minerva",
-                name="Minerva",
-                mascot="minerva",
-                state=st,
-                project="Assistente",
-                task=task,
-                focus=task,
-                uptime_min=target.get("uptime_min", 0),
-                priority=5,
-            ),
+    if minerva_ui or webui_active:
+        target = minerva_ui or webui
+        # CPU do app só conta como resposta do chat se não for o Minerva Dev (que roda pelo mesmo servidor)
+        cpu_on = not mdev_busy and is_sustained_cpu(
+            f"minerva:{target['pid']}", cpu_pct(target), threshold_pct=5.0, min_streak=2, burst_pct=20.0
         )
+        st = "think" if cpu_on else "idle"
+        task = "Respondendo no chat" if cpu_on else "Chat aberto · pronta"
+        e = _build_entry(
+            agent_id="minerva",
+            key="minerva:chat",
+            name="Minerva",
+            mascot="minerva",
+            state=st,
+            project="Chat",
+            task=task,
+            focus=task,
+            uptime_min=target.get("uptime_min", 0),
+            priority=5,
+        )
+        put_agent(e["key"], e)
+
+    # Modo Voz: o daemon só existe com a voz aberta e publica o estado real no socket (lido sem enviar comandos)
+    voice_proc = next((p for p in clean if "-m minerva_voice" in p["cmdline"]), None)
+    if voice_proc:
+        snap = _minerva_voice_snapshot(voice_socket)
+        vstate = str(snap.get("state") or "")
+        detail = str(snap.get("detail") or "")
+        st, task = {
+            "listening": ("idle", "Ouvindo você"),
+            "thinking": ("think", detail or "Pensando"),
+            "tool_call": ("run", _clip(f"Usando {detail}" if detail else "Usando ferramenta", 34)),
+            "speaking": ("run", "Falando"),
+            "idle": ("idle", "Voz pausada"),
+            "starting": ("idle", "Iniciando a voz"),
+        }.get(vstate, ("idle", "Voz aberta"))
+        e = _build_entry(
+            agent_id="minerva",
+            key="minerva:voz",
+            name="Minerva",
+            mascot="minerva",
+            state=st,
+            project="Voz",
+            task=task,
+            focus=task,
+            uptime_min=voice_proc.get("uptime_min", 0),
+            priority=5,
+        )
+        put_agent(e["key"], e)
 
     # 6) Codex (CLI, app ChatGPT/Codex e extensão) — estado vem do rollout da sessão, nunca de pico de CPU
     codex_procs = []

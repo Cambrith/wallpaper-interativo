@@ -1272,6 +1272,85 @@ class TestAgentes(unittest.TestCase):
             self.assertEqual(res["agents"][0]["title"], "Ajustar folha")
 
 
+class TestMinervaVsClaude(unittest.TestCase):
+    def _collect(self, root, procs, now, **kw):
+        return agentes.collect_agents(
+            procs=procs, clk_tck=100, claude_dir=root / ".claude", agy_dir=root / ".agy", codex_dir=root / ".codex",
+            nod_dir=root / ".nod", copilot_dir=root / ".copilot", dsh_dir=root / ".dsh", cpu_cache_path=root / "cpu.json", now=now, **kw
+        )
+
+    def _claude_session(self, root, pid, sid, cwd, status):
+        slug = cwd.replace("/", "-")
+        proj = root / ".claude" / "projects" / slug
+        proj.mkdir(parents=True, exist_ok=True)
+        (root / ".claude" / "sessions").mkdir(parents=True, exist_ok=True)
+        msg = {"type": "assistant", "cwd": cwd, "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]}}
+        (proj / f"{sid}.jsonl").write_text(json.dumps(msg) + "\n")
+        (root / ".claude" / "sessions" / f"{pid}.json").write_text(
+            json.dumps({"pid": pid, "sessionId": sid, "cwd": cwd, "status": status, "name": f"Sessão {pid}", "procStart": str(pid)})
+        )
+
+    def test_claude_launched_by_minerva_is_minerva_dev_not_claude(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            self._claude_session(root, 901, "00000000-0000-0000-0000-000000000901", "/home/u/app", "busy")  # Minerva Dev pelo app
+            self._claude_session(root, 902, "00000000-0000-0000-0000-000000000902", "/home/u/cli", "busy")  # Minerva Dev pelo terminal
+            self._claude_session(root, 903, "00000000-0000-0000-0000-000000000903", "/home/u/eu", "busy")   # Claude do usuário
+            self._claude_session(root, 904, "00000000-0000-0000-0000-000000000904", "/home/u/px", "idle")   # só o proxy fcc no ambiente
+            procs = [
+                {"pid": 800, "ppid": 1, "comm": "uvicorn", "argv": ["/venv/bin/python", "/venv/bin/uvicorn", "open_webui.main:app"], "cmdline": "/venv/bin/python /venv/bin/uvicorn open_webui.main:app", "cwd": "/", "ticks": 0, "uptime_min": 60},
+                {"pid": 901, "ppid": 800, "comm": "claude", "argv": ["/opt/bin/claude", "-p", "oi"], "cmdline": "/opt/bin/claude -p oi", "cwd": "/home/u/app", "ticks": 0, "uptime_min": 1, "start_ticks": 901, "minerva_env": True},
+                {"pid": 810, "ppid": 1, "comm": "python", "argv": ["python", "-m", "minerva_dev"], "cmdline": "python -m minerva_dev", "cwd": "/home/u/cli", "ticks": 0, "uptime_min": 5},
+                {"pid": 902, "ppid": 810, "comm": "claude", "argv": ["/opt/bin/claude"], "cmdline": "/opt/bin/claude", "cwd": "/home/u/cli", "ticks": 0, "uptime_min": 1, "start_ticks": 902},
+                {"pid": 903, "ppid": 1, "comm": "claude", "argv": ["claude"], "cmdline": "claude", "cwd": "/home/u/eu", "ticks": 0, "uptime_min": 1, "start_ticks": 903, "minerva_env": False},
+                {"pid": 904, "ppid": 1, "comm": "claude", "argv": ["/opt/bin/claude"], "cmdline": "/opt/bin/claude", "cwd": "/home/u/px", "ticks": 0, "uptime_min": 1, "start_ticks": 904, "minerva_env": True},
+            ]
+            res = self._collect(root, procs, now)
+            by_id = {a["id"]: a for a in res["agents"]}
+            self.assertEqual(set(by_id), {"claude", "minerva_dev"})
+            self.assertEqual(by_id["claude"]["count"], 1)
+            self.assertEqual(by_id["claude"]["sessions"][0]["project"], "eu")
+            mdev = by_id["minerva_dev"]
+            # 3 sessões precisas (app, terminal e proxy), sem a entrada duplicada por CPU do "python -m minerva_dev"
+            self.assertEqual(mdev["count"], 3)
+            self.assertEqual(mdev["active_count"], 2)
+            self.assertEqual({s["project"] for s in mdev["sessions"]}, {"app", "cli", "px"})
+            self.assertEqual(res["summary"]["working"], 3)
+
+    def test_minerva_voice_state_comes_from_daemon_socket(self):
+        import socket as socketmod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            sock_path = root / "voice.sock"
+            srv = socketmod.socket(socketmod.AF_UNIX, socketmod.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            srv.listen(2)
+            snaps = [{"t": "snapshot", "state": "speaking", "detail": ""}, {"t": "snapshot", "state": "listening", "detail": ""}]
+
+            def serve():
+                for snap in snaps:
+                    conn, _ = srv.accept()
+                    conn.sendall((json.dumps(snap) + "\n").encode())
+                    conn.close()
+
+            th = threading.Thread(target=serve, daemon=True)
+            th.start()
+            procs = [{"pid": 850, "ppid": 1, "comm": "python", "argv": ["python", "-m", "minerva_voice"], "cmdline": "python -m minerva_voice", "cwd": "/", "ticks": 0, "uptime_min": 2}]
+            try:
+                res = self._collect(root, procs, now, voice_socket=sock_path)
+                self.assertEqual([a["id"] for a in res["agents"]], ["minerva"])
+                self.assertEqual((res["agents"][0]["state"], res["agents"][0]["task"], res["agents"][0]["project"]), ("run", "Falando", "Voz"))
+                res2 = self._collect(root, procs, now, voice_socket=sock_path)
+                self.assertEqual(res2["agents"][0]["state"], "idle")
+                self.assertEqual(res2["agents"][0]["task"], "Ouvindo você")
+            finally:
+                th.join(timeout=2)
+                srv.close()
+
+
 class TestSpritesheets(unittest.TestCase):
     def test_every_mascot_sheet_keeps_body_fixed_between_frames(self):
         spec = importlib.util.spec_from_file_location("spritesheets", CODE_DIR.parent.parent.parent / "tools" / "spritesheets.py")
