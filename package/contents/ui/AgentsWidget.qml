@@ -50,8 +50,107 @@ Movable {
     property string expandedKey: ""
     property string tab: "live"  // "live" | "history"
     property string copiedTag: ""
-    property int hoveredSlot: -1
-    readonly property var hoveredAgent: (hoveredSlot >= 0 && hoveredSlot < visibleList.length) ? visibleList[hoveredSlot] : null
+    property int hoveredSlot: -1  // índice da mesa (PC) sob o cursor
+    readonly property var hoveredAgent: (hoveredSlot >= 0 && hoveredSlot < 4) ? deskAgents[hoveredSlot] : null
+
+    // Cada agente fica com um único PC enquanto estiver aberto: tenta sempre a sua mesa preferida e,
+    // se ela estiver ocupada, pega a próxima livre. A posição na lista não move ninguém de mesa.
+    readonly property var preferredDesk: ({
+        "claude": 0, "codex": 1, "chatgpt": 2, "antigravity": 3, "gemini": 2, "copilot": 3,
+        "deepseek": 1, "cursor": 0, "minerva": 2, "minerva_dev": 2, "nod": 3, "opencode": 1
+    })
+    property var deskKeys: ["", "", "", ""]
+    readonly property var deskAgents: {
+        const byKey = {};
+        for (let i = 0; i < visibleList.length; i++)
+            byKey[visibleList[i].key] = visibleList[i];
+        return deskKeys.map(k => (k && byKey[k]) ? byKey[k] : null);
+    }
+    function idHash(s) {
+        let h = 7;
+        const str = String(s || "");
+        for (let i = 0; i < str.length; i++)
+            h = (h * 31 + str.charCodeAt(i)) % 100003;
+        return h;
+    }
+    function assignDesks() {
+        const keys = visibleList.map(a => a.key);
+        const next = deskKeys.map(k => keys.indexOf(k) >= 0 ? k : "");
+        for (let i = 0; i < visibleList.length; i++) {
+            const a = visibleList[i];
+            if (next.indexOf(a.key) >= 0)
+                continue;
+            const id = String(a.id || a.key);
+            const pref = preferredDesk[id] !== undefined ? preferredDesk[id] : idHash(id) % 4;
+            for (let j = 0; j < 4; j++) {
+                const d = (pref + j) % 4;
+                if (!next[d]) {
+                    next[d] = a.key;
+                    break;
+                }
+            }
+        }
+        if (next.join("|") !== deskKeys.join("|"))
+            deskKeys = next;
+    }
+    onVisibleListChanged: assignDesks()
+    Component.onCompleted: assignDesks()
+
+    // Personalidade de cada agente no estúdio: velocidade, jeito de andar, roteiro quando está ocioso
+    // (lugares + ação + duração em ticks de ~0,4 s), ritmo de digitação e o símbolo que solta trabalhando.
+    // Lugares: desk (o próprio PC), coffee, window, shelf, plant, neighbor (PC de outro agente), mid, left, right.
+    readonly property var personas: ({
+        "claude":      { speed: 2.0, tempo: 1, glyph: "✻", beats: [
+            { at: "desk", act: "sit", t: 14 }, { at: "coffee", act: "sip", t: 10 }, { at: "window", act: "look", t: 8 },
+            { at: "desk", act: "sit", t: 12 }, { at: "shelf", act: "read", t: 12 }] },
+        "codex":       { speed: 2.5, tempo: 2, glyph: ">_", float: true, beats: [
+            { at: "desk", act: "sit", t: 10 }, { at: "desk", dx: 10, act: "stretch", t: 6 }, { at: "desk", dx: -10, act: "stretch", t: 6 },
+            { at: "window", act: "stargaze", t: 14 }, { at: "desk", act: "nap", t: 16 }] },
+        "chatgpt":     { speed: 2.5, tempo: 1, glyph: "Aa", beats: [
+            { at: "desk", act: "sit", t: 8 }, { at: "neighbor", act: "chat", t: 12 }, { at: "coffee", act: "sip", t: 8 },
+            { at: "neighbor", act: "chat", t: 10 }, { at: "mid", act: "think", t: 6 }] },
+        "antigravity": { speed: 3.5, tempo: 1, glyph: "↑", hop: true, beats: [
+            { at: "desk", act: "sit", t: 6 }, { at: "window", act: "stargaze", t: 8 }, { at: "shelf", act: "read", t: 6 },
+            { at: "plant", act: "water", t: 6 }, { at: "desk", dx: 8, act: "stretch", t: 6 }] },
+        "gemini":      { speed: 1.8, tempo: 2, glyph: "✦", beats: [
+            { at: "window", act: "stargaze", t: 16 }, { at: "desk", act: "sit", t: 10 }, { at: "mid", act: "dance", t: 8 }] },
+        "copilot":     { speed: 4.5, tempo: 1, glyph: "{}", beats: [
+            { at: "left", act: "look", t: 3 }, { at: "right", act: "look", t: 3 }, { at: "desk", act: "sit", t: 10 },
+            { at: "coffee", act: "sip", t: 6 }, { at: "plant", act: "water", t: 6 }] },
+        "deepseek":    { speed: 1.5, tempo: 2, glyph: "∿", float: true, beats: [
+            { at: "plant", act: "water", t: 10 }, { at: "desk", act: "sit", t: 12 }, { at: "coffee", act: "sip", t: 8 },
+            { at: "desk", act: "nap", t: 14 }] },
+        "cursor":      { speed: 3.0, tempo: 1, glyph: "▌", beats: [
+            { at: "desk", act: "sit", t: 22 }, { at: "desk", dx: 9, act: "stretch", t: 6 }, { at: "coffee", act: "sip", t: 6 }] },
+        "minerva":     { speed: 2.2, tempo: 2, glyph: "≡", beats: [
+            { at: "shelf", act: "read", t: 18 }, { at: "window", act: "stargaze", t: 12 }, { at: "desk", act: "sit", t: 10 }] },
+        "nod":         { speed: 2.8, tempo: 1, glyph: "⇢", beats: [
+            { at: "coffee", act: "sip", t: 5 }, { at: "window", act: "look", t: 5 }, { at: "shelf", act: "read", t: 5 },
+            { at: "plant", act: "water", t: 5 }, { at: "desk", act: "sit", t: 10 }] }
+    })
+    // robôs dos demais CLIs: três estilos sorteados de forma estável pelo nome do agente
+    readonly property var genericPersonas: [
+        { speed: 3.0, tempo: 1, glyph: "01", beats: [
+            { at: "desk", act: "sit", t: 12 }, { at: "mid", act: "dance", t: 6 }, { at: "coffee", act: "sip", t: 8 }] },
+        { speed: 2.0, tempo: 2, glyph: "#", beats: [
+            { at: "shelf", act: "read", t: 12 }, { at: "desk", act: "sit", t: 12 }, { at: "window", act: "look", t: 8 }] },
+        { speed: 3.8, tempo: 1, glyph: "»", hop: true, beats: [
+            { at: "right", act: "look", t: 4 }, { at: "desk", act: "sit", t: 10 }, { at: "plant", act: "water", t: 6 },
+            { at: "left", act: "look", t: 4 }] }
+    ]
+    function persona(agent) {
+        if (!agent)
+            return genericPersonas[0];
+        const id = String(agent.id || agent.mascot || "");
+        if (personas[id])
+            return personas[id];
+        if (id.indexOf("minerva") === 0)
+            return personas.minerva;
+        const m = String(agent.mascot || "");
+        if (personas[m])
+            return personas[m];
+        return genericPersonas[idHash(id) % genericPersonas.length];
+    }
 
     onTabChanged: if (tab !== "live") hoveredSlot = -1
     Connections {
@@ -118,6 +217,11 @@ Movable {
             pose = (tick % 2 === 0) ? "walk1" : "walk2";
         }
         return Qt.resolvedUrl(`../assets/agents/${name}_${pose}.png`);
+    }
+
+    // quadro exato do mascote (idle, walk1, walk2, work1, work2) para o palco
+    function poseSource(mascot, pose) {
+        return mascotSource(mascot, "idle", 0).toString().replace(/_idle\.png$/, `_${pose}.png`);
     }
 
     // dica flutuante ao passar o mouse sobre um mascote no palco
@@ -379,12 +483,12 @@ Movable {
                         }
                     }
 
-                    // destaque sutil no chão da estação selecionada
+                    // destaque sutil no chão do PC selecionado
                     Repeater {
                         model: 4
                         delegate: Rectangle {
                             required property int index
-                            readonly property var agent: index < aw.visibleList.length ? aw.visibleList[index] : null
+                            readonly property var agent: aw.deskAgents[index]
                             readonly property real cx: stage.bgOffX + stage.deskCenters[index] * stage.bgScale
                             visible: !!agent && aw.expandedKey === agent.key
                             x: Math.round(cx - 12 * stage.bgScale)
@@ -397,129 +501,325 @@ Movable {
                         }
                     }
 
-                    // brilho colorido nos monitores das estações em uso
-                    Repeater {
-                        model: 4
-                        delegate: Rectangle {
-                            required property int index
-                            readonly property var agent: index < aw.visibleList.length ? aw.visibleList[index] : null
-                            readonly property bool busy: !!agent && agent.state !== "idle"
-                            readonly property real cx: stage.bgOffX + stage.deskCenters[index] * stage.bgScale
-                            x: Math.round(cx - 5 * stage.bgScale)
-                            y: Math.round(28 * stage.bgScale)
-                            width: Math.round(10 * stage.bgScale)
-                            height: Math.round(6 * stage.bgScale)
-                            visible: busy
-                            color: agent ? aw.stateColor(agent.state) : aw.t.accent
-                            opacity: (aw.animTick % 2 === 0) ? 0.48 : 0.72
-                        }
-                    }
-
-                    // mascotes animados no palco (model fixo 4 mantém hover estável durante atualizações)
+                    // um ator por PC: entra pela porta, ocupa sempre o mesmo PC e, ocioso, segue o roteiro da sua personalidade
                     Repeater {
                         model: 4
                         delegate: Item {
                             id: actor
                             required property int index
-                            readonly property var agent: index < aw.visibleList.length ? aw.visibleList[index] : null
+                            anchors.fill: parent
+
+                            readonly property var agent: aw.deskAgents[index]
+                            readonly property string agentKey: agent ? String(agent.key) : ""
+                            readonly property var pers: aw.persona(agent)
                             readonly property string st: agent ? (agent.state || "idle") : "idle"
                             readonly property bool isWorking: st !== "idle"
-                            readonly property bool isHovered: actorMa.containsMouse && !aw.host.editMode
-                            readonly property real deskX: stage.bgOffX + stage.deskCenters[index] * stage.bgScale
+                            readonly property real sc: stage.bgScale
+                            readonly property real deskNative: stage.deskCenters[index]
 
-                            property int effectiveTick: 0
-                            Component.onCompleted: effectiveTick = aw.animTick
+                            // estado do passeio (unidades nativas do cenário 180x68)
+                            property real posX: deskNative
+                            property bool moving: false
+                            property bool facingLeft: false
+                            property int beatIdx: 0
+                            property int arrivedBeat: -1
+                            property int beatLeft: 0
+                            property string act: ""
+                            property bool teleport: false
+                            readonly property bool atDesk: !moving && Math.abs(posX - deskNative) < 0.5
+                            readonly property bool seated: atDesk && (isWorking || act === "sit" || act === "nap")
+                            readonly property bool isHovered: actorMa.containsMouse && !aw.host.editMode
+                            readonly property int tick: aw.animTick + index * 5
+
+                            onAgentKeyChanged: {
+                                if (!agentKey)
+                                    return;
+                                // chega pela porta mais próxima do seu PC
+                                teleport = true;
+                                posX = index < 2 ? -10 : 190;
+                                facingLeft = index >= 2;
+                                moving = true;
+                                beatIdx = aw.idHash(agentKey) % Math.max(1, pers.beats.length);
+                                arrivedBeat = -1;
+                                act = "";
+                            }
+
+                            function spot(b) {
+                                const off = index * 2;
+                                let x = deskNative;
+                                if (b.at === "coffee") x = 31 + off;
+                                else if (b.at === "window") x = 38 + off;
+                                else if (b.at === "shelf") x = 158 - off;
+                                else if (b.at === "plant") x = 154 - off;
+                                else if (b.at === "mid") x = deskNative + (index < 3 ? 16 : -16);
+                                else if (b.at === "left") x = 40;
+                                else if (b.at === "right") x = 158;
+                                else if (b.at === "neighbor") {
+                                    let best = -1;
+                                    for (let d = 0; d < 4; d++)
+                                        if (d !== index && aw.deskAgents[d] && (best < 0 || Math.abs(d - index) < Math.abs(best - index)))
+                                            best = d;
+                                    x = best < 0 ? 31 + off : stage.deskCenters[best] + (best < index ? 11 : -11);
+                                }
+                                return x + (b.dx || 0);
+                            }
+                            function faceFor(b) {
+                                if (b.at === "window" || b.at === "coffee" || b.at === "left") return true;
+                                if (b.at === "neighbor") return spot(b) > deskNative ? false : true;
+                                return false;
+                            }
+
+                            function step() {
+                                if (!agent || isHovered)
+                                    return;
+                                teleport = false;
+                                const beats = pers.beats;
+                                const b = beats[beatIdx % beats.length];
+                                const goal = isWorking ? deskNative : spot(b);
+                                const d = goal - posX;
+                                if (Math.abs(d) > 0.01) {
+                                    const v = isWorking ? Math.max(pers.speed, 4.5) : pers.speed;  // chegou tarefa: volta correndo ao PC
+                                    posX = Math.abs(d) <= v ? goal : posX + (d > 0 ? v : -v);
+                                    facingLeft = d < 0;
+                                    moving = Math.abs(goal - posX) > 0.01;
+                                    act = "";
+                                    if (moving)
+                                        return;
+                                }
+                                moving = false;
+                                if (isWorking) {
+                                    act = "";
+                                    facingLeft = false;
+                                    return;
+                                }
+                                if (arrivedBeat !== beatIdx) {
+                                    arrivedBeat = beatIdx;
+                                    beatLeft = b.t;
+                                    act = b.act;
+                                    facingLeft = (b.act === "sit" || b.act === "nap") ? false : faceFor(b);
+                                    return;
+                                }
+                                if (act === "dance")
+                                    facingLeft = !facingLeft;
+                                beatLeft -= 1;
+                                if (beatLeft <= 0)
+                                    beatIdx = (beatIdx + 1) % beats.length;
+                            }
+
                             Connections {
                                 target: aw
-                                function onAnimTickChanged() {
-                                    if (!actor.isHovered)
-                                        actor.effectiveTick = aw.animTick;
-                                }
+                                function onAnimTickChanged() { actor.step(); }
                             }
 
-                            // quando ocioso, caminha entre sua mesa e o cantinho do café (pausa se o cursor estiver em cima)
-                            readonly property real walkSpan: Math.max(20, deskX - (stage.bgOffX + 26 * stage.bgScale))
-                            readonly property real phaseRaw: ((actor.effectiveTick + index * 7) % 16) / 16.0
-                            readonly property real pingPong: phaseRaw <= 0.5 ? (phaseRaw * 2.0) : (2.0 - phaseRaw * 2.0)
-                            readonly property bool walkingLeft: phaseRaw > 0.5
-
-                            visible: !!agent
-                            x: Math.round((isWorking ? deskX : (stage.bgOffX + 26 * stage.bgScale + walkSpan * pingPong)) - 16)
-                            y: Math.round((isWorking ? 34 : 38) * stage.bgScale - (st === "wait" && aw.animTick % 2 === 1 ? 3 : 0))
-                            width: 32
-                            height: 32
-
-                            Behavior on x { NumberAnimation { duration: 360; easing.type: Easing.Linear } }
-                            Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutQuad } }
-
-                            Image {
-                                anchors.fill: parent
-                                source: actor.agent
-                                    ? aw.mascotSource(actor.agent.mascot, (actor.isHovered && !actor.isWorking) ? "paused" : actor.st, aw.animTick + actor.index)
-                                    : ""
-                                smooth: false
-                                mirror: !actor.isWorking && actor.walkingLeft
-                            }
-
-                            // contador de sessões quando o mesmo agente tem várias tarefas abertas
+                            // tela do PC: cor do estado trabalhando, ligada em repouso quando o dono está sentado, apagada se ele cochila
                             Rectangle {
-                                readonly property int n: actor.agent ? Number(actor.agent.count || 1) : 1
-                                readonly property int act: actor.agent ? Number(actor.agent.active_count || 0) : 0
-                                visible: n > 1
-                                x: parent.width - width / 2 - 2
-                                y: parent.height - 12
-                                width: Math.max(14, cntTxt.implicitWidth + 7)
-                                height: 13
-                                radius: 6.5
-                                color: act > 0 ? aw.stateColor(actor.st) : Qt.rgba(0.14, 0.17, 0.25, 0.95)
-                                border.width: 1
-                                border.color: Qt.rgba(0.03, 0.045, 0.08, 0.9)
+                                readonly property real cx: stage.bgOffX + actor.deskNative * actor.sc
+                                visible: !!actor.agent && (actor.isWorking || (actor.seated && actor.act === "sit"))
+                                x: Math.round(cx - 5 * actor.sc)
+                                y: Math.round(28 * actor.sc)
+                                width: Math.round(10 * actor.sc)
+                                height: Math.round(6 * actor.sc)
+                                color: actor.isWorking ? aw.stateColor(actor.st) : "#1e3a5f"
+                                opacity: actor.isWorking ? ((aw.animTick % 2 === 0) ? 0.48 : 0.72) : 0.55
+                            }
+
+                            // símbolo característico do agente subindo do monitor enquanto trabalha
+                            Text {
+                                readonly property int ph: (actor.tick % 8)
+                                visible: !!actor.agent && actor.isWorking && actor.atDesk && actor.st !== "wait" && ph < 4
+                                text: actor.pers.glyph
+                                x: Math.round(stage.bgOffX + (actor.deskNative + 4) * actor.sc)
+                                y: Math.round((24 - ph * 2) * actor.sc)
+                                color: aw.stateColor(actor.st)
+                                opacity: 0.9 - ph * 0.2
+                                font.family: aw.t.font
+                                font.pixelSize: 9
+                                font.weight: Font.Bold
+                            }
+
+                            Item {
+                                id: body
+                                visible: !!actor.agent
+                                width: 32
+                                height: 32
+                                readonly property real bob: {
+                                    if (actor.pers.float && !actor.seated)
+                                        return (actor.tick % 4 < 2) ? -actor.sc : 0;
+                                    if (actor.pers.hop && actor.moving)
+                                        return (actor.tick % 2 === 0) ? -2 * actor.sc : 0;
+                                    if (!actor.moving && (actor.act === "stretch" || actor.act === "dance"))
+                                        return (actor.tick % 2 === 0) ? -2 * actor.sc : 0;
+                                    if (actor.st === "wait" && aw.animTick % 2 === 1)
+                                        return -3;
+                                    return 0;
+                                }
+                                x: Math.round(stage.bgOffX + actor.posX * actor.sc - 16)
+                                y: Math.round((actor.seated ? 34 : 38) * actor.sc + bob)
+
+                                Behavior on x {
+                                    enabled: !actor.teleport
+                                    NumberAnimation { duration: animTimer.interval; easing.type: Easing.Linear }
+                                }
+                                Behavior on y { NumberAnimation { duration: 160; easing.type: Easing.OutQuad } }
+
+                                Image {
+                                    anchors.fill: parent
+                                    smooth: false
+                                    mirror: actor.facingLeft
+                                    source: {
+                                        if (!actor.agent)
+                                            return "";
+                                        const m = actor.agent.mascot;
+                                        if (actor.isHovered)
+                                            return aw.poseSource(m, "idle");
+                                        if (actor.moving)
+                                            return aw.poseSource(m, actor.tick % 2 === 0 ? "walk1" : "walk2");
+                                        if (actor.isWorking && actor.st !== "wait")
+                                            return aw.poseSource(m, Math.floor(actor.tick / actor.pers.tempo) % 2 === 0 ? "work1" : "work2");
+                                        if (actor.act === "dance")
+                                            return aw.poseSource(m, actor.tick % 2 === 0 ? "walk1" : "walk2");
+                                        if (actor.act === "stretch")
+                                            return aw.poseSource(m, actor.tick % 2 === 0 ? "work1" : "idle");
+                                        if (actor.act === "sit")  // mexe no teclado de vez em quando
+                                            return aw.poseSource(m, actor.tick % 9 === 0 ? "work1" : "idle");
+                                        return aw.poseSource(m, "idle");
+                                    }
+                                }
+
+                                // xícara de café com fumacinha
+                                Rectangle {
+                                    visible: !actor.moving && actor.act === "sip"
+                                    x: actor.facingLeft ? -2 * actor.sc : 15 * actor.sc
+                                    y: (actor.tick % 6 < 3 ? 7 : 8) * actor.sc
+                                    width: 3 * actor.sc
+                                    height: 3 * actor.sc
+                                    color: "#e2e8f0"
+                                    Rectangle {
+                                        x: actor.sc
+                                        y: -2 * actor.sc
+                                        width: actor.sc
+                                        height: actor.sc
+                                        color: "#94a3b8"
+                                        opacity: actor.tick % 2 === 0 ? 0.8 : 0.3
+                                    }
+                                }
+
+                                // livro aberto
+                                Rectangle {
+                                    visible: !actor.moving && actor.act === "read"
+                                    x: actor.facingLeft ? -3 * actor.sc : 14 * actor.sc
+                                    y: 7 * actor.sc
+                                    width: 5 * actor.sc
+                                    height: 4 * actor.sc
+                                    color: ["#d97757", "#60a5fa", "#fbbf24", "#a78bfa"][actor.index]
+                                    Rectangle {
+                                        x: 2 * actor.sc
+                                        width: actor.sc
+                                        height: parent.height
+                                        color: "#f8fafc"
+                                        opacity: 0.8
+                                    }
+                                }
+
+                                // gotinhas regando a planta
+                                Repeater {
+                                    model: 2
+                                    delegate: Rectangle {
+                                        required property int index
+                                        visible: !actor.moving && actor.act === "water"
+                                        x: (17 + index * 2) * actor.sc
+                                        y: (8 + ((actor.tick + index * 2) % 4) * 2) * actor.sc
+                                        width: actor.sc
+                                        height: actor.sc
+                                        color: "#67e8f9"
+                                    }
+                                }
+
+                                // pensamento do momento ocioso (zz, estrelas, conversa, ideia, música)
                                 Text {
-                                    id: cntTxt
-                                    anchors.centerIn: parent
-                                    text: parent.act > 0 && parent.act < parent.n ? `${parent.act}/${parent.n}` : `${parent.n}`
-                                    color: parent.act > 0 ? "#0b1020" : "#e2e8f0"
+                                    readonly property string glyph: {
+                                        if (actor.moving || actor.isWorking)
+                                            return "";
+                                        if (actor.act === "nap") return ["z", "zz", "zzz"][Math.floor(actor.tick / 2) % 3];
+                                        if (actor.act === "stargaze") return actor.tick % 3 === 0 ? "✧" : "✦";
+                                        if (actor.act === "chat") return actor.tick % 4 < 2 ? "…" : "!";
+                                        if (actor.act === "think") return "?";
+                                        if (actor.act === "dance") return "♪";
+                                        if (actor.act === "look") return "☾";
+                                        return "";
+                                    }
+                                    visible: glyph !== ""
+                                    text: glyph
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.horizontalCenterOffset: actor.facingLeft ? -6 : 6
+                                    y: -11 - (actor.tick % 4 < 2 ? 1 : 0)
+                                    color: actor.act === "stargaze" || actor.act === "look" ? "#fde68a" : "#cbd5e1"
+                                    opacity: 0.85
                                     font.family: aw.t.font
                                     font.pixelSize: 9
                                     font.weight: Font.Bold
-                                    font.features: { "tnum": 1 }
                                 }
-                            }
 
-                            // balão de atenção (!) ou pensando (…)
-                            Rectangle {
-                                visible: !!actor.agent && (actor.st === "wait" || actor.st === "think")
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                y: -15
-                                width: bubbleTxt.implicitWidth + 10
-                                height: 15
-                                radius: 5
-                                color: actor.st === "wait" ? "#fbbf24" : Qt.rgba(0.08, 0.12, 0.22, 0.92)
-                                border.width: 1
-                                border.color: actor.st === "wait" ? "#fef08a" : Qt.rgba(0.75, 0.52, 0.99, 0.55)
-                                opacity: actor.st === "wait" ? (aw.animTick % 2 === 0 ? 1.0 : 0.72) : 0.95
-
-                                Text {
-                                    id: bubbleTxt
-                                    anchors.centerIn: parent
-                                    text: actor.st === "wait" ? "!" : (aw.animTick % 3 === 0 ? "·" : (aw.animTick % 3 === 1 ? "··" : "···"))
-                                    color: actor.st === "wait" ? "#111827" : "#e9d5ff"
-                                    font.family: aw.t.font
-                                    font.pixelSize: 10
-                                    font.weight: Font.Bold
+                                // contador de sessões quando o mesmo agente tem várias tarefas abertas
+                                Rectangle {
+                                    readonly property int n: actor.agent ? Number(actor.agent.count || 1) : 1
+                                    readonly property int act: actor.agent ? Number(actor.agent.active_count || 0) : 0
+                                    visible: n > 1
+                                    x: parent.width - width / 2 - 2
+                                    y: parent.height - 12
+                                    width: Math.max(14, cntTxt.implicitWidth + 7)
+                                    height: 13
+                                    radius: 6.5
+                                    color: act > 0 ? aw.stateColor(actor.st) : Qt.rgba(0.14, 0.17, 0.25, 0.95)
+                                    border.width: 1
+                                    border.color: Qt.rgba(0.03, 0.045, 0.08, 0.9)
+                                    Text {
+                                        id: cntTxt
+                                        anchors.centerIn: parent
+                                        text: parent.act > 0 && parent.act < parent.n ? `${parent.act}/${parent.n}` : `${parent.n}`
+                                        color: parent.act > 0 ? "#0b1020" : "#e2e8f0"
+                                        font.family: aw.t.font
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        font.features: { "tnum": 1 }
+                                    }
                                 }
-                            }
 
-                            MouseArea {
-                                id: actorMa
-                                anchors.fill: parent
-                                anchors.margins: -5
-                                hoverEnabled: true
-                                enabled: !!actor.agent && !aw.host.editMode
-                                cursorShape: Qt.PointingHandCursor
-                                onEntered: aw.hoveredSlot = actor.index
-                                onExited: if (aw.hoveredSlot === actor.index) aw.hoveredSlot = -1
-                                onClicked: if (actor.agent) aw.expandedKey = (aw.expandedKey === actor.agent.key) ? "" : actor.agent.key
+                                // balão de atenção (!) ou pensando (…)
+                                Rectangle {
+                                    visible: !!actor.agent && actor.atDesk && (actor.st === "wait" || actor.st === "think")
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: -15
+                                    width: bubbleTxt.implicitWidth + 10
+                                    height: 15
+                                    radius: 5
+                                    color: actor.st === "wait" ? "#fbbf24" : Qt.rgba(0.08, 0.12, 0.22, 0.92)
+                                    border.width: 1
+                                    border.color: actor.st === "wait" ? "#fef08a" : Qt.rgba(0.75, 0.52, 0.99, 0.55)
+                                    opacity: actor.st === "wait" ? (aw.animTick % 2 === 0 ? 1.0 : 0.72) : 0.95
+
+                                    Text {
+                                        id: bubbleTxt
+                                        anchors.centerIn: parent
+                                        text: actor.st === "wait" ? "!" : (aw.animTick % 3 === 0 ? "·" : (aw.animTick % 3 === 1 ? "··" : "···"))
+                                        color: actor.st === "wait" ? "#111827" : "#e9d5ff"
+                                        font.family: aw.t.font
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: actorMa
+                                    anchors.fill: parent
+                                    anchors.margins: -5
+                                    hoverEnabled: true
+                                    enabled: !!actor.agent && !aw.host.editMode
+                                    cursorShape: Qt.PointingHandCursor
+                                    onEntered: aw.hoveredSlot = actor.index
+                                    onExited: if (aw.hoveredSlot === actor.index) aw.hoveredSlot = -1
+                                    onClicked: if (actor.agent) aw.expandedKey = (aw.expandedKey === actor.agent.key) ? "" : actor.agent.key
+                                }
                             }
                         }
                     }

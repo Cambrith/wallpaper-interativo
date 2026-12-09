@@ -1208,6 +1208,68 @@ class TestAgentes(unittest.TestCase):
             res2 = self._collect(root, procs, now)
             self.assertEqual(res2["agents"][0]["state"], "idle")
 
+    def test_chatgpt_app_chat_is_not_codex_and_cpu_alone_is_not_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            day = root / ".codex" / "sessions" / "2026" / "12" / "08"
+            day.mkdir(parents=True)
+
+            def rollout(name, rid, cwd, events):
+                meta = {"type": "session_meta", "payload": {"id": rid, "cwd": cwd, "originator": "Codex Desktop", "timestamp": "2020-01-01T00:00:00Z"}}
+                (day / name).write_text("\n".join(json.dumps(x) for x in [meta] + events) + "\n")
+
+            app = [
+                {"pid": 900, "ppid": 1, "comm": "ChatGPT", "argv": ["/home/u/.local/opt/chatgpt/ChatGPT"], "cmdline": "/home/u/.local/opt/chatgpt/ChatGPT", "cwd": "/", "ticks": 0, "uptime_min": 30},
+                {"pid": 901, "ppid": 900, "comm": "codex", "argv": ["/home/u/.local/opt/chatgpt/resources/codex", "app-server"], "cmdline": "codex app-server", "cwd": "/", "ticks": 0, "uptime_min": 30},
+            ]
+            # app aberto, CPU alta (usuário digitando/rolando), nenhum turno aberto: ninguém trabalhando
+            (root / "cpu.json").write_text(json.dumps({"ts": now - 2.0, "ticks": {"900": 0, "901": 0}}))
+            busy_app = [dict(p, ticks=900) for p in app]
+            for _ in range(4):
+                res = self._collect(root, busy_app, now)
+            self.assertEqual(res["agents"], [])
+
+            started = {"type": "event_msg", "payload": {"type": "task_started"}}
+            answer = {"type": "response_item", "payload": {"type": "message", "role": "assistant"}}
+            rollout("rollout-chat.jsonl", "chat1", "/home/u/Documents/Codex/2026-12-08/oi", [started, answer])
+            rollout("rollout-proj.jsonl", "proj1", "/home/u/Projetos/api", [started, {"type": "response_item", "payload": {"type": "function_call", "name": "apply_patch"}}])
+            res = self._collect(root, app, now)
+            by_id = {a["id"]: a for a in res["agents"]}
+            self.assertEqual(set(by_id), {"chatgpt", "codex"})
+            self.assertEqual(by_id["chatgpt"]["state"], "think")
+            self.assertEqual(by_id["chatgpt"]["task"], "Escrevendo resposta")
+            self.assertEqual(by_id["codex"]["state"], "edit")
+            self.assertEqual(by_id["codex"]["project"], "api")
+            self.assertEqual(res["summary"]["working"], 2)
+
+    def test_resumed_old_chat_found_via_thread_index_with_big_turn(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            codex = root / ".codex"
+            old = codex / "sessions" / "2026" / "11" / "02"  # dia antigo, fora da varredura dos dias recentes
+            old.mkdir(parents=True)
+            for d in ("03", "04", "05"):
+                (codex / "sessions" / "2026" / "11" / d).mkdir()
+            roll = old / "rollout-old.jsonl"
+            meta = {"type": "session_meta", "payload": {"id": "old1", "cwd": "/home/u/Documents/Codex/2026-11-02/rem", "originator": "Codex Desktop", "timestamp": "2020-01-01T00:00:00Z"}}
+            started = {"type": "event_msg", "payload": {"type": "task_started"}}
+            ctx = {"type": "world_state", "payload": {"blob": "x" * 120000}}  # contexto grande depois do início do turno
+            think = {"type": "response_item", "payload": {"type": "reasoning"}}
+            roll.write_text("\n".join(json.dumps(x) for x in (meta, started, ctx, think)) + "\n")
+            conn = sqlite3.connect(codex / "state_5.sqlite")
+            conn.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT, updated_at INTEGER, name TEXT, title TEXT, first_user_message TEXT, project_id TEXT)")
+            conn.execute("INSERT INTO threads VALUES ('old1', ?, ?, 'Ajustar folha', '', '', NULL)", (str(roll), int(now)))
+            conn.commit()
+            conn.close()
+            app = [{"pid": 900, "ppid": 1, "comm": "ChatGPT", "argv": ["/opt/chatgpt/ChatGPT"], "cmdline": "/opt/chatgpt/ChatGPT", "cwd": "/", "ticks": 0, "uptime_min": 3}]
+            res = self._collect(root, app, now)
+            self.assertEqual([a["id"] for a in res["agents"]], ["chatgpt"])
+            self.assertEqual(res["agents"][0]["state"], "think")
+            self.assertEqual(res["agents"][0]["title"], "Ajustar folha")
+
 
 class TestFocoDbus(unittest.TestCase):
     def test_foco_enable_status_idempotent_and_disable(self):

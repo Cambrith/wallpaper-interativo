@@ -93,6 +93,8 @@ AGY_TOOL_MAP = {
 }
 
 FOCUSABLE_AGENTS = {"antigravity", "claude", "nod", "minerva", "codex", "chatgpt", "copilot", "deepseek", "cursor"}
+# conversas do app ChatGPT rodam no motor do Codex, em pastas descartáveis ~/Documents/Codex/<data>/<assunto>
+CODEX_CHAT_CWD_RE = re.compile(r"/(?:Documents|Documentos)/Codex/\d{4}-\d{2}-\d{2}(?:/|$)")
 SCRATCH_DIR_RE = re.compile(r"(?:claude[-_/]scratch|scratch[-_]\d{4}[-_]\d{2}[-_]\d{2}[-_])", re.IGNORECASE)
 
 
@@ -1217,6 +1219,30 @@ def _codex_rollouts(codex_dir, now, max_age=6 * 3600, limit=24):
                         files.append((mt, Path(e.path)))
         except OSError:
             continue
+    # conversa antiga retomada continua gravando no rollout do dia em que nasceu: o índice de threads acha essas
+    seen = {str(pth) for _, pth in files}
+    db = codex_dir / "state_5.sqlite"
+    if db.exists():
+        try:
+            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.3)
+            try:
+                rows = conn.execute(
+                    "SELECT rollout_path FROM threads WHERE updated_at >= ? ORDER BY updated_at DESC LIMIT ?", (int(now - max_age), limit)
+                ).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            rows = []
+        for (rp,) in rows:
+            if not rp or rp in seen:
+                continue
+            try:
+                mt = os.stat(rp).st_mtime
+            except OSError:
+                continue
+            if now - mt <= max_age:
+                seen.add(rp)
+                files.append((mt, Path(rp)))
     files.sort(reverse=True)
     out = []
     for mtime, path in files[:limit]:
@@ -1229,7 +1255,11 @@ def _codex_rollouts(codex_dir, now, max_age=6 * 3600, limit=24):
                 meta = d0["payload"]
         except (OSError, ValueError):
             pass
-        lines, _ = _tail_lines(path, max_bytes=65536)
+        # cada turno grava contexto grande (ferramentas, estado do mundo): o início do turno pode estar a >64 KB do fim
+        for span in (65536, 524288, 4194304):
+            lines, _ = _tail_lines(path, max_bytes=span)
+            if any('"task_started"' in ln or '"task_complete"' in ln or '"turn_aborted"' in ln for ln in lines):
+                break
         open_turn = None
         state, task = "think", "Raciocinando"
         title = ""
@@ -1272,8 +1302,10 @@ def _codex_rollouts(codex_dir, now, max_age=6 * 3600, limit=24):
                 started = datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
             except ValueError:
                 started = 0.0
+        roots = meta.get("runtime_workspace_roots") if isinstance(meta.get("runtime_workspace_roots"), list) else []
         out.append(
             {
+                "roots": [str(x) for x in roots],
                 "id": str(meta.get("id") or path.stem),
                 "path": path,
                 "mtime": mtime,
@@ -1290,7 +1322,18 @@ def _codex_rollouts(codex_dir, now, max_age=6 * 3600, limit=24):
     return out
 
 
+def _codex_surface(r, in_project=False):
+    """Onde a sessão do motor Codex nasceu: "chat" (conversa no app ChatGPT), "exec" (codex exec) ou "code"."""
+    origin = (r.get("origin") or "").lower()
+    if origin == "codex_exec":
+        return "exec"
+    if origin.startswith("codex desktop") and not in_project and CODEX_CHAT_CWD_RE.search(r.get("cwd") or ""):
+        return "chat"
+    return "code"
+
+
 def _codex_titles(codex_dir, ids):
+    """id -> (título, pertence a um projeto do app)."""
     if not ids:
         return {}
     db = codex_dir / "state_5.sqlite"
@@ -1300,10 +1343,14 @@ def _codex_titles(codex_dir, ids):
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.3)
         try:
-            q = "SELECT id, COALESCE(NULLIF(name,''), NULLIF(title,''), first_user_message) FROM threads WHERE id IN (%s)" % ",".join("?" * len(ids))
-            for tid, ttl in conn.execute(q, list(ids)):
-                if ttl:
-                    out[str(tid)] = str(ttl).strip().splitlines()[0]
+            q = "SELECT id, COALESCE(NULLIF(name,''), NULLIF(title,''), first_user_message, ''), project_id FROM threads WHERE id IN (%s)" % ",".join("?" * len(ids))
+            try:
+                rows = conn.execute(q, list(ids)).fetchall()
+            except sqlite3.OperationalError:  # versões antigas sem project_id
+                rows = [(a, b, None) for a, b in conn.execute(q.replace(", project_id FROM", " FROM"), list(ids))]
+            for tid, ttl, proj in rows:
+                first = str(ttl).strip().splitlines()[0] if ttl else ""
+                out[str(tid)] = (first, bool(proj))
         finally:
             conn.close()
     except sqlite3.Error:
@@ -1993,6 +2040,9 @@ def collect_agents(
     codex_titles = _codex_titles(codex_dir, [r["id"] for r in rollouts[:12]])
     used_rollouts = set()
 
+    def thread_title(r):
+        return (codex_titles.get(r["id"]) or ("", False))[0] or r["title"]
+
     def codex_entry(key, state, task, project, title, cwd, uptime, mtime, resume=""):
         e = _build_entry(
             agent_id="codex",
@@ -2033,48 +2083,48 @@ def collect_agents(
         if match:
             used_rollouts.add(match["id"])
             st, task = rollout_state(match)
-            ttl = codex_titles.get(match["id"]) or match["title"]
-            codex_entry(f"codex:{match['id']}", st, task, proj, _clip(ttl, 64), pcwd, p.get("uptime_min", 0), match["mtime"], f"codex resume {match['id']}")
+            codex_entry(f"codex:{match['id']}", st, task, proj, _clip(thread_title(match), 64), pcwd, p.get("uptime_min", 0), match["mtime"], f"codex resume {match['id']}")
         else:
             codex_entry(f"codex:pid{p['pid']}", "idle", "Terminal pronto", proj, "", pcwd, p.get("uptime_min", 0), 0.0)
 
-    # sessões do app/extensão: só quando o turno está realmente aberto (ou terminou há pouco, com o app aberto)
+    # sessões do app (ChatGPT/Codex) e da extensão: o rollout diz quem é quem e se o turno está aberto.
+    # Conversa do app ChatGPT -> mascote ChatGPT; projeto/CLI/extensão -> Codex. CPU do app não decide nada:
+    # digitar, rolar ou animar a janela consome CPU sem que nenhuma resposta esteja sendo gerada.
+    chat_tasks = {"Raciocinando": "Pensando", "Analisando pedido": "Lendo a pergunta", "Respondendo": "Escrevendo resposta"}
     if codex_host_alive or chatgpt_proc:
         for r in rollouts:
-            if r["id"] in used_rollouts or r["origin"] == "codex_exec":
+            if r["id"] in used_rollouts:
+                continue
+            surface = _codex_surface(r, (codex_titles.get(r["id"]) or ("", False))[1])
+            if surface == "exec":
                 continue
             st, task = rollout_state(r)
             if st == "idle" and not (chatgpt_proc and r["age"] <= 300):
                 continue
             used_rollouts.add(r["id"])
-            proj = "Desktop" if _is_scratch_workspace(r["cwd"]) else (_short_path_name(r["cwd"]) or "Codex")
-            ttl = codex_titles.get(r["id"]) or r["title"]
-            codex_entry(f"codex:{r['id']}", st, task, proj, _clip(ttl, 64), r["cwd"], (chatgpt_proc or {}).get("uptime_min", 0), r["mtime"])
-
-    # ChatGPT (conversa no app): só com CPU alta e sustentada da árvore do app e sem Codex rodando nele
-    if chatgpt_proc and not any(e["id"] == "codex" and e["state"] != "idle" for e in entries.values()):
-        if is_sustained_cpu(
-            f"chatgpt:{chatgpt_proc['pid']}",
-            tree_cpu_pct(chatgpt_proc["pid"], exclude_gpu=True),
-            threshold_pct=15.0,
-            min_streak=3,
-            burst_pct=45.0,
-        ):
-            put_agent(
-                "chatgpt",
-                _build_entry(
+            ttl = _clip(thread_title(r), 64)
+            uptime = (chatgpt_proc or {}).get("uptime_min", 0)
+            if surface == "chat":
+                task = chat_tasks.get(task, task) if st != "idle" else "Conversa pronta"
+                e = _build_entry(
                     agent_id="chatgpt",
-                    key="chatgpt",
+                    key=f"chatgpt:{r['id']}",
                     name="ChatGPT",
                     mascot="chatgpt",
-                    state="think",
-                    project="Aplicativo",
-                    task="Respondendo",
-                    focus="Respondendo no aplicativo",
-                    uptime_min=chatgpt_proc.get("uptime_min", 0),
+                    state=st,
+                    project="Conversa",
+                    task=task,
+                    focus=(ttl if st == "idle" and ttl else task),
+                    title=ttl,
+                    cwd="",
+                    uptime_min=uptime,
                     priority=9,
-                ),
-            )
+                )
+                e["_mtime"] = r["mtime"]
+                put_agent(e["key"], e)
+            else:
+                proj = "Desktop" if _is_scratch_workspace(r["cwd"]) else (_short_path_name(r["cwd"]) or "Codex")
+                codex_entry(f"codex:{r['id']}", st, task, proj, ttl, r["cwd"], uptime, r["mtime"])
 
     # 7) Gemini CLI
     for p in clean:
