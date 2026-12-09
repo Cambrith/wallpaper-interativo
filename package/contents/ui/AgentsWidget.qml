@@ -186,6 +186,21 @@ Movable {
         running: aw.visible && aw.tab === "live" && !aw.compact && !!aw.host.wallpaper.desktopVisible && !aw.host.focusMode
         onTriggered: aw.animTick = (aw.animTick + 1) % 64
     }
+    // relógio dos quadros das spritesheets (8 fps), separado do passo de movimento (~0,4 s)
+    property int frameTick: 0
+    Timer {
+        interval: 125
+        repeat: true
+        running: animTimer.running && aw.visibleList.length > 0
+        onTriggered: aw.frameTick = (aw.frameTick + 1) % 840
+    }
+    readonly property var sheetMascots: ["claude", "antigravity", "chatgpt", "codex", "deepseek", "copilot", "gemini", "nod",
+        "minerva", "minerva_dev", "cursor", "generic", "aider", "amp", "cline", "goose", "grok", "hermes", "kiro", "mistral",
+        "opencode", "perplexity", "pi", "qwen", "warp", "windsurf"]
+    function sheetSource(mascot) {
+        const name = sheetMascots.indexOf(mascot) >= 0 ? mascot : "generic";
+        return Qt.resolvedUrl(`../assets/agents/${name}_sheet.png`);
+    }
 
     function stateColor(st) {
         if (st === "wait") return "#fbbf24";
@@ -217,11 +232,6 @@ Movable {
             pose = (tick % 2 === 0) ? "walk1" : "walk2";
         }
         return Qt.resolvedUrl(`../assets/agents/${name}_${pose}.png`);
-    }
-
-    // quadro exato do mascote (idle, walk1, walk2, work1, work2) para o palco
-    function poseSource(mascot, pose) {
-        return mascotSource(mascot, "idle", 0).toString().replace(/_idle\.png$/, `_${pose}.png`);
     }
 
     // dica flutuante ao passar o mouse sobre um mascote no palco
@@ -623,13 +633,14 @@ Movable {
                                 opacity: actor.isWorking ? ((aw.animTick % 2 === 0) ? 0.48 : 0.72) : 0.55
                             }
 
-                            // símbolo característico do agente subindo do monitor enquanto trabalha
+                            // símbolo característico do agente subindo ao lado do monitor enquanto trabalha
+                            // (não aparece com o balão de "pensando"/"aguardando", para os dois não se encavalarem)
                             Text {
                                 readonly property int ph: (actor.tick % 8)
-                                visible: !!actor.agent && actor.isWorking && actor.atDesk && actor.st !== "wait" && ph < 4
+                                visible: !!actor.agent && actor.isWorking && actor.atDesk && actor.st !== "wait" && actor.st !== "think" && ph < 4
                                 text: actor.pers.glyph
-                                x: Math.round(stage.bgOffX + (actor.deskNative + 4) * actor.sc)
-                                y: Math.round((24 - ph * 2) * actor.sc)
+                                x: Math.round(stage.bgOffX + (actor.deskNative + 7) * actor.sc)
+                                y: Math.round((29 - ph * 2) * actor.sc)
                                 color: aw.stateColor(actor.st)
                                 opacity: 0.9 - ph * 0.2
                                 font.family: aw.t.font
@@ -637,18 +648,40 @@ Movable {
                                 font.weight: Font.Bold
                             }
 
+                            // contador de sessões embaixo do PC do agente (nunca cobre o mascote nem os vizinhos)
+                            Rectangle {
+                                readonly property int n: actor.agent ? Number(actor.agent.count || 1) : 1
+                                readonly property int act: actor.agent ? Number(actor.agent.active_count || 0) : 0
+                                visible: n > 1
+                                x: Math.round(stage.bgOffX + actor.deskNative * actor.sc - width / 2)
+                                y: Math.round(56 * actor.sc)
+                                width: Math.max(14, cntTxt.implicitWidth + 7)
+                                height: 13
+                                radius: 6.5
+                                color: act > 0 ? aw.stateColor(actor.st) : Qt.rgba(0.14, 0.17, 0.25, 0.95)
+                                border.width: 1
+                                border.color: Qt.rgba(0.03, 0.045, 0.08, 0.9)
+                                Text {
+                                    id: cntTxt
+                                    anchors.centerIn: parent
+                                    text: parent.act > 0 && parent.act < parent.n ? `${parent.act}/${parent.n}` : `${parent.n}`
+                                    color: parent.act > 0 ? "#0b1020" : "#e2e8f0"
+                                    font.family: aw.t.font
+                                    font.pixelSize: 9
+                                    font.weight: Font.Bold
+                                    font.features: { "tnum": 1 }
+                                }
+                            }
+
                             Item {
                                 id: body
                                 visible: !!actor.agent
                                 width: 32
                                 height: 32
+                                // flutuar (nuvem do Codex, baleia) e o saltinho de quem espera; o resto vem dos quadros
                                 readonly property real bob: {
                                     if (actor.pers.float && !actor.seated)
-                                        return (actor.tick % 4 < 2) ? -actor.sc : 0;
-                                    if (actor.pers.hop && actor.moving)
-                                        return (actor.tick % 2 === 0) ? -2 * actor.sc : 0;
-                                    if (!actor.moving && (actor.act === "stretch" || actor.act === "dance"))
-                                        return (actor.tick % 2 === 0) ? -2 * actor.sc : 0;
+                                        return (Math.floor(aw.frameTick / 4) + actor.index) % 4 < 2 ? -actor.sc : 0;
                                     if (actor.st === "wait" && aw.animTick % 2 === 1)
                                         return -3;
                                     return 0;
@@ -662,27 +695,50 @@ Movable {
                                 }
                                 Behavior on y { NumberAnimation { duration: 160; easing.type: Easing.OutQuad } }
 
-                                Image {
-                                    anchors.fill: parent
-                                    smooth: false
-                                    mirror: actor.facingLeft
-                                    source: {
-                                        if (!actor.agent)
-                                            return "";
-                                        const m = actor.agent.mascot;
-                                        if (actor.isHovered)
-                                            return aw.poseSource(m, "idle");
-                                        if (actor.moving)
-                                            return aw.poseSource(m, actor.tick % 2 === 0 ? "walk1" : "walk2");
-                                        if (actor.isWorking && actor.st !== "wait")
-                                            return aw.poseSource(m, Math.floor(actor.tick / actor.pers.tempo) % 2 === 0 ? "work1" : "work2");
-                                        if (actor.act === "dance")
-                                            return aw.poseSource(m, actor.tick % 2 === 0 ? "walk1" : "walk2");
-                                        if (actor.act === "stretch")
-                                            return aw.poseSource(m, actor.tick % 2 === 0 ? "work1" : "idle");
-                                        if (actor.act === "sit")  // mexe no teclado de vez em quando
-                                            return aw.poseSource(m, actor.tick % 9 === 0 ? "work1" : "idle");
-                                        return aw.poseSource(m, "idle");
+                                // spritesheet 16x18 por quadro (exibida em 2x): linha = animação, coluna = quadro
+                                readonly property int sheetRow: {
+                                    if (!actor.agent || actor.isHovered)
+                                        return 0;
+                                    if (actor.moving)
+                                        return actor.pers.hop ? 4 : 1;
+                                    if (actor.isWorking && actor.st !== "wait")
+                                        return 2;
+                                    if (actor.act === "nap")
+                                        return 3;
+                                    if (actor.act === "stretch" || actor.act === "dance")
+                                        return 4;
+                                    return 0;
+                                }
+                                readonly property int sheetCol: {
+                                    const f = aw.frameTick + actor.index * 3;
+                                    if (!actor.agent || actor.isHovered)
+                                        return 0;
+                                    if (sheetRow === 1)  // cadência do passo acompanha a velocidade de cada um
+                                        return Math.floor(f * actor.pers.speed / 3) % 4;
+                                    if (sheetRow === 2)
+                                        return Math.floor(f / actor.pers.tempo) % 4;
+                                    if (sheetRow === 3)
+                                        return Math.floor(f / 5) % 4;
+                                    if (sheetRow === 4)
+                                        return Math.floor(f / 2) % 4;
+                                    return Math.floor(f / 3) % 8;
+                                }
+                                Item {
+                                    x: 0
+                                    y: -4
+                                    width: 32
+                                    height: 36
+                                    clip: true
+                                    transform: Scale { origin.x: 16; xScale: actor.facingLeft ? -1 : 1 }
+                                    Image {
+                                        source: actor.agent ? aw.sheetSource(actor.agent.mascot) : ""
+                                        width: 256
+                                        height: 180
+                                        x: -body.sheetCol * 32
+                                        y: -body.sheetRow * 36
+                                        smooth: false
+                                        asynchronous: false
+                                        cache: true
                                     }
                                 }
 
@@ -758,31 +814,6 @@ Movable {
                                     font.family: aw.t.font
                                     font.pixelSize: 9
                                     font.weight: Font.Bold
-                                }
-
-                                // contador de sessões quando o mesmo agente tem várias tarefas abertas
-                                Rectangle {
-                                    readonly property int n: actor.agent ? Number(actor.agent.count || 1) : 1
-                                    readonly property int act: actor.agent ? Number(actor.agent.active_count || 0) : 0
-                                    visible: n > 1
-                                    x: parent.width - width / 2 - 2
-                                    y: parent.height - 12
-                                    width: Math.max(14, cntTxt.implicitWidth + 7)
-                                    height: 13
-                                    radius: 6.5
-                                    color: act > 0 ? aw.stateColor(actor.st) : Qt.rgba(0.14, 0.17, 0.25, 0.95)
-                                    border.width: 1
-                                    border.color: Qt.rgba(0.03, 0.045, 0.08, 0.9)
-                                    Text {
-                                        id: cntTxt
-                                        anchors.centerIn: parent
-                                        text: parent.act > 0 && parent.act < parent.n ? `${parent.act}/${parent.n}` : `${parent.n}`
-                                        color: parent.act > 0 ? "#0b1020" : "#e2e8f0"
-                                        font.family: aw.t.font
-                                        font.pixelSize: 9
-                                        font.weight: Font.Bold
-                                        font.features: { "tnum": 1 }
-                                    }
                                 }
 
                                 // balão de atenção (!) ou pensando (…)

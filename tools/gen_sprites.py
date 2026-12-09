@@ -825,6 +825,10 @@ def main():
     generate_studio_bg()
     generate_mascots()
     generate_helper()
+    # quadros do palco derivados de uma base única por mascote (andar, digitar, dormir, pular sem "pulos" de posição)
+    from spritesheets import build_all
+
+    build_all(ASSETS_DIR)
     print(f"Sprites gerados em {ASSETS_DIR}")
 
 

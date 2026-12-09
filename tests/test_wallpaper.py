@@ -1271,6 +1271,35 @@ class TestAgentes(unittest.TestCase):
             self.assertEqual(res["agents"][0]["title"], "Ajustar folha")
 
 
+class TestSpritesheets(unittest.TestCase):
+    def test_every_mascot_sheet_keeps_body_fixed_between_frames(self):
+        spec = importlib.util.spec_from_file_location("spritesheets", CODE_DIR.parent.parent.parent / "tools" / "spritesheets.py")
+        ss = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ss)
+        names = list(ss.CFG) + list(ss.BRAND_ROBOTS)
+        for name in names:
+            sheet = ss.read_png(ss.ASSETS_DIR / f"{name}_sheet.png")
+            self.assertEqual((len(sheet[0]), len(sheet)), (ss.CELL_W * ss.COLS, ss.CELL_H * len(ss.ROWS)), name)
+            legs = ss.CFG.get(name, ss.GENERIC_CFG)["legs"]
+
+            def cell(r, c):
+                return [row[c * ss.CELL_W:(c + 1) * ss.CELL_W] for row in sheet[r * ss.CELL_H:(r + 1) * ss.CELL_H]]
+
+            def opaque_cols(cl, y):
+                return [x for x in range(ss.CELL_W) if cl[y][x][3] > 127]
+
+            base = cell(0, 0)
+            # corpo (acima das pernas) tem a mesma silhueta em todo quadro de andar: só as pernas se mexem
+            for c in (0, 2):
+                walk = cell(1, c)
+                for y in range(ss.TOP, ss.TOP + legs - 1):
+                    self.assertEqual(opaque_cols(walk, y), opaque_cols(base, y), f"{name} walk{c} linha {y}")
+            # nenhum quadro sai da célula pela lateral nem fica vazio
+            for r in range(len(ss.ROWS)):
+                for c in range(4):
+                    self.assertTrue(any(p[3] > 127 for row in cell(r, c) for p in row), f"{name} {r},{c} vazio")
+
+
 class TestFocoDbus(unittest.TestCase):
     def test_foco_enable_status_idempotent_and_disable(self):
         before = foco._query_dbus_inhibited()
